@@ -1,5 +1,6 @@
 """Behavioral checks through the hook's public stdin/stdout interface."""
 from concurrent.futures import ThreadPoolExecutor
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,11 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'skills/ascent/scripts/ascent_hook.py'
+# The request text is compared with the script's constants, loaded without running main().
+_spec = importlib.util.spec_from_file_location('ascent_hook', SCRIPT)
+HOOK = importlib.util.module_from_spec(_spec)
+sys.modules.setdefault('ascent_hook', HOOK)  # dataclasses resolve annotations through sys.modules
+_spec.loader.exec_module(HOOK)
 
 
 class HooksTest(unittest.TestCase):
@@ -175,6 +181,63 @@ class HooksTest(unittest.TestCase):
                 self.assertIsNone(self.call('UserPromptSubmit'))
                 self.assertIsNone(self.call('Stop'))
                 self.assertFalse(self.state_dir.exists())
+
+    def request(self, marker):
+        (self.workspace / '.ascent.toml').write_text(marker, encoding='utf-8')
+        self.call('UserPromptSubmit')
+        self.change()
+        output = self.call('Stop', interval=1)
+        self.assertEqual(output['decision'], 'block')
+        return output['reason']
+
+    def test_default_guidance_sits_inside_the_fixed_frame(self):
+        reason = self.request('')
+        self.assertTrue(reason.startswith(HOOK.REQUEST_OPENING + ' ' + HOOK.DEFAULT_GUIDANCE + ' '
+                                          + HOOK.REQUEST_LIMITS + ' Workspace: '))
+        self.assertNotIn('Workspace instruction', reason)
+        self.assertNotIn(HOOK.INSTRUCTION_LIMIT, reason)
+        self.assertEqual(self.diagnose()[1]['guidance'], 'default')
+
+    def test_workspace_instruction_replaces_only_the_guidance(self):
+        reason = self.request('[hook]\ninstruction = """\n  Keep a dated changelog.\n"""\n')
+        self.assertTrue(reason.startswith(
+            HOOK.REQUEST_OPENING + ' Workspace instruction from .ascent.toml: Keep a dated changelog. '
+            + HOOK.REQUEST_LIMITS + ' ' + HOOK.INSTRUCTION_LIMIT + ' Workspace: '))
+        self.assertNotIn(HOOK.DEFAULT_GUIDANCE, reason)
+        self.assertIn('Changed: ["knowledge.md"]', reason)
+        self.assertEqual(self.diagnose()[1]['guidance'], 'workspace')
+
+    def test_preserve_default_puts_the_instruction_after_the_default(self):
+        reason = self.request('[hook]\ninstruction = "Keep a dated changelog."\npreserve_default = true\n')
+        self.assertIn(HOOK.DEFAULT_GUIDANCE + ' Workspace instruction from .ascent.toml: Keep a dated changelog. '
+                      + HOOK.REQUEST_LIMITS + ' ' + HOOK.INSTRUCTION_LIMIT, reason)
+        self.assertEqual(self.diagnose()[1]['guidance'], 'default+workspace')
+
+    def test_preserve_default_alone_keeps_the_default(self):
+        reason = self.request('[hook]\npreserve_default = false\n')
+        self.assertIn(HOOK.DEFAULT_GUIDANCE, reason)
+        self.assertNotIn(HOOK.INSTRUCTION_LIMIT, reason)
+
+    def test_invalid_workspace_instruction_is_a_config_error(self):
+        too_long = 'x' * (HOOK.MAX_INSTRUCTION + 1)
+        for content in ['[hook]\ninstruction = 1', '[hook]\ninstruction = ""', '[hook]\ninstruction = "  \\n "',
+                        '[hook]\ninstruction = ["a"]', f'[hook]\ninstruction = "{too_long}"',
+                        '[hook]\ninstruction = "a"\npreserve_default = "yes"', '[hook]\npreserve_default = 1']:
+            with self.subTest(content=content[:60]):
+                (self.workspace / '.ascent.toml').write_text(content)
+                result, report = self.diagnose()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(report['stage'], 'config')
+                self.assertIsNone(self.call('UserPromptSubmit'))
+                self.assertIsNone(self.call('Stop'))
+                self.assertFalse(self.state_dir.exists())
+
+    def test_hook_guide_quotes_the_default_guidance(self):
+        guide = (SCRIPT.parents[1] / 'references/hooks.md').read_text(encoding='utf-8')
+        intro = 'Without a workspace instruction, the guidance is this default:\n\n```text\n'
+        self.assertEqual(guide.count(intro), 1)
+        quoted = guide.split(intro, 1)[1].split('\n```', 1)[0]
+        self.assertEqual(' '.join(quoted.split()), HOOK.DEFAULT_GUIDANCE)
 
     def test_selection_change_within_a_turn_is_not_counted(self):
         self.call('UserPromptSubmit')

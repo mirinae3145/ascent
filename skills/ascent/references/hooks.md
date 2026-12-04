@@ -59,8 +59,7 @@ The last dispatched request remains identifiable in state; dispatch does not pro
 No separate model is invoked, and the script never edits project documents.
 The continuation preserves the original task's scope and permissions and does not require a wrap-up or a separate refinement report.
 
-The request points to the skill's guidance on maintaining knowledge and continuity and first asks to reassess applicable guidance, since refinement is record work.
-It also asks the pass to find content that this guidance says not to record, such as readily queryable status, and replace or remove it.
+The request's wording, and how a workspace changes it, are described in [request text](#request-text).
 
 ### Subagent runs
 
@@ -81,6 +80,51 @@ Each subagent run is observed as follows:
 A turn handed a run's paths but ending without `Stop`, such as an interrupted one, passes the count on to the session's next turn.
 A turn whose own selection changed still counts the runs handed to it.
 A `SubagentStop` without a recorded start, a run whose selection changed, and an unchanged run are not counted.
+
+### Request text
+
+The refinement request places guidance that a workspace can change inside a fixed frame.
+The script keeps the frame and the default guidance as constants near its top.
+
+The frame opens by asking for one focused pass within the existing task and permissions, with every accumulated path in scope.
+After the guidance, it limits the pass.
+Removed documents need only their links and summaries checked.
+The hook authorizes no writes for a read-only task, no edits to independent targets, and no work beyond the listed documents.
+The workspace path and the changed and removed paths follow as data.
+
+Without a workspace instruction, the guidance is this default:
+
+```text
+Follow the Ascent skill's guidance on maintaining knowledge and continuity, and first reassess which instructions and skills apply to this record work.
+Replace or remove content that this guidance says not to record, such as readily queryable pushed, merged, or in-progress status.
+If no improvement is needed, finish without edits.
+Do not run a general wrap-up or create a separate refinement report merely because this hook ran.
+```
+
+The default points to the skill rather than restating it.
+It names the checks that passes have missed: reassessing applicable guidance, since refinement is record work, and removing readily queryable status.
+
+A workspace sets its own guidance in `.ascent.toml`.
+For example, a workspace whose users may see only a turn's last message can keep the default and ask passes to repeat the answer.
+The setting then reads as follows:
+
+```toml
+[hook]
+instruction = "Users may see only the last message of this turn, so end this pass by restating in full the answer you gave before it, then add one line on the refinement."
+preserve_default = true
+```
+
+The settings work as follows:
+
+- **Replacement**: `hook.instruction` replaces the default guidance.
+  The request labels it `Workspace instruction from .ascent.toml:` and adds that it cannot extend the frame's permissions.
+- **Preserving the default**: With `preserve_default = true`, the instruction follows the default guidance instead of replacing it.
+  The setting defaults to `false` and has no effect without an instruction.
+- **Validation**: The instruction must be a non-empty string of at most 4,000 characters, and `preserve_default` must be a boolean.
+  An invalid value is a configuration error, like an invalid include list.
+- **Timing**: Editing either setting does not advance the counter, and each request uses the settings in effect at the `Stop` that returns it.
+- **Trust**: Whoever can edit `.ascent.toml` can change what passes are asked to do.
+  In a shared workspace, review changes to the instruction as you would other agent guidance.
 
 ## Selected documents and state
 
@@ -188,6 +232,7 @@ python3 /absolute/ascent/skills/ascent/scripts/ascent_hook.py --diagnose /absolu
 This mode does not read event input, create state or lock files, change counters, or request continuation.
 Its JSON reports whether the workspace marker and configuration are valid, the include and exclude patterns in effect, selected document paths, and the state location.
 It also reports the accumulated count and pending paths, session counts, and the last dispatched request.
+Its `guidance` field names the guidance a request would use, `default`, `workspace`, or `default+workspace`, without the instruction's text.
 It includes no document contents, hashes, prompts, or transcript data.
 
 The response's `status` and `stage` fields are read as follows:

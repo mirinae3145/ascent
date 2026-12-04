@@ -29,7 +29,7 @@ Identify a workspace by a regular `.ascent.toml` file directly in the selected d
 The marker follows these rules:
 
 - **Contents**: An empty file is valid; contents must be UTF-8 TOML within 2 MiB.
-  The refinement hook reads `hook.include` and `hook.exclude`.
+  The refinement hook reads `hook.include`, `hook.exclude`, `hook.instruction`, and `hook.preserve_default`.
   The Git publisher reads `publish.allow` and `publish.check`.
 - **Symbolic links**: Resolve the selected directory's symbolic links before checking, so a linked directory and its original path identify the same workspace.
   The marker file itself must not be a symbolic link or directory.
