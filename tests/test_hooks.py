@@ -241,6 +241,25 @@ class HooksTest(unittest.TestCase):
         self.assertNotIn(HOOK.INSTRUCTION_LIMIT, output['reason'])
         self.assertEqual(self.diagnose(options)[1]['guidance'], 'default+user')
 
+    def test_unicode_instruction_survives_legacy_stdout_encoding(self):
+        instruction = 'Mark completed items with \U0001F600.'
+        options = self.instruction_file(instruction)
+        with patch.dict(os.environ, {'PYTHONIOENCODING': 'cp1252'}):
+            self.call('UserPromptSubmit', options=options)
+            self.change()
+            output = self.call('Stop', interval=1, options=options)
+        self.assertIsNotNone(output)
+        self.assertEqual(output['decision'], 'block')
+        self.assertIn(HOOK.USER_INSTRUCTION_LABEL + ' ' + instruction, output['reason'])
+
+    def test_diagnostics_preserve_unicode_paths_with_legacy_stdout_encoding(self):
+        name = '기록.md'
+        self.change(name)
+        with patch.dict(os.environ, {'PYTHONIOENCODING': 'cp1252'}):
+            result, report = self.diagnose()
+        self.assertEqual(result.returncode, 0, report)
+        self.assertIn(name, report['selected_paths'])
+
     def test_user_instruction_edits_reach_the_next_stop(self):
         options = self.instruction_file('Restate the earlier answer.')
         self.call('UserPromptSubmit', options=options)

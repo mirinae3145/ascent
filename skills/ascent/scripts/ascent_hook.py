@@ -730,16 +730,17 @@ def main() -> int:
             raise ValueError('interval must be positive')
         if args.include:
             pattern_list(args.include, '--include')
+        # Keep stdout JSON ASCII-escaped even when the host uses a legacy pipe encoding.
         if args.diagnose is not None:
             report = diagnose(args.diagnose, args)
-            print(json.dumps(report, ensure_ascii=False))
+            print(json.dumps(report))
             return int(report['status'] == 'error')
         raw = sys.stdin.buffer.read(256 * 1024 + 1)
         if len(raw) > 256 * 1024:
             raise ValueError('event exceeds input limit')
         output = handle(json.loads(raw), args)
         if output is not None:
-            print(json.dumps(output, ensure_ascii=False))
+            print(json.dumps(output))
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
         # Never print event payloads or untrusted exception contents.
         if diagnostic_mode:
