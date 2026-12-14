@@ -315,7 +315,7 @@ class HooksTest(unittest.TestCase):
         cases = [
             ('relative', 'ValueError', lambda: ['--instruction-file', 'instruction.txt']),
             ('missing', 'FileNotFoundError', lambda: ['--instruction-file', str(self.base / 'absent.txt')]),
-            ('directory', None, lambda: ['--instruction-file', str(self.base)]),
+            ('directory', 'ValueError', lambda: ['--instruction-file', str(self.base)]),
             ('empty', 'ValueError', lambda: self.instruction_file('')),
             ('blank', 'ValueError', lambda: self.instruction_file(' \n\t\n')),
             ('too long', 'ValueError', lambda: self.instruction_file('x' * (HOOK.MAX_INSTRUCTION + 1))),
@@ -328,12 +328,23 @@ class HooksTest(unittest.TestCase):
                 result, report = self.diagnose(options)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(report['stage'], 'instruction-file')
-                if error:  # Opening a directory fails with a platform-specific OSError.
-                    self.assertEqual(report['error'], error)
+                self.assertEqual(report['error'], error)
                 self.assertIsNone(self.call('UserPromptSubmit', options=options))
                 self.change(text=name)
                 self.assertIsNone(self.call('Stop', interval=1, options=options))
                 self.assertFalse(self.state_dir.exists())
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires FIFO support')
+    def test_instruction_fifo_without_a_writer_fails_open(self):
+        fifo = self.base / 'instruction.fifo'
+        os.mkfifo(fifo)
+        options = ['--instruction-file', str(fifo)]
+        result, report = self.diagnose(options)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(report['stage'], 'instruction-file')
+        self.assertEqual(report['error'], 'ValueError')
+        self.assertIsNone(self.call('UserPromptSubmit', options=options))
+        self.assertFalse(self.state_dir.exists())
 
     def test_invalid_workspace_instruction_is_a_config_error(self):
         too_long = 'x' * (HOOK.MAX_INSTRUCTION + 1)

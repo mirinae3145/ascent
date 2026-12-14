@@ -137,7 +137,7 @@ The option works as follows:
 
 - **Position**: The user instruction follows whatever guidance the request already holds, the default, the workspace instruction, or both, and cannot replace it.
   The request labels it `User instruction from --instruction-file:`, and the closing limit names the instructions present.
-- **Validation**: The path must be absolute after expanding `~`.
+- **Validation**: After expanding `~`, the path must be absolute and resolve to a regular file.
   The file must hold UTF-8 text, optionally with a byte-order mark, of at most 4,000 characters after trimming surrounding whitespace.
   Files larger than 16,064 bytes are refused before trimming rather than truncated.
 - **Failures**: A missing, unreadable, oversized, empty, or invalid file skips observation for that event, and saved state stays unchanged.

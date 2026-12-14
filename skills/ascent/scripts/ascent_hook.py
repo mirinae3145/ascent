@@ -157,6 +157,9 @@ def read_user_instruction(value: str) -> str:
     # A relative path would resolve against each event's directory.
     if not path.is_absolute():
         raise ValueError('--instruction-file must be an absolute path')
+    # Opening a FIFO can block before the read limit takes effect.
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError('--instruction-file must resolve to a regular file')
     # UTF-8 needs at most four bytes per character; a larger file is refused
     # rather than truncated, which could silently drop the end of the text.
     limit = 4 * MAX_INSTRUCTION + 64
