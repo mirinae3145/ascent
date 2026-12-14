@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 import fnmatch
@@ -22,6 +24,8 @@ SKIP_FILES = {'AGENTS.md', 'CLAUDE.md'}
 MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 16 * 1024 * 1024
 MAX_FILES = 2000
+READ_WORKERS = 8
+READ_ATTEMPTS = 3
 WORKSPACE_FILE = '.ascent.toml'
 MAX_INSTRUCTION = 4000
 
@@ -183,19 +187,20 @@ def descendant_patterns(parts, patterns):
     return patterns
 
 
-def snapshot(root: Path, selection: Selection) -> dict[str, str]:
+def selected_documents(root: Path, selection: Selection):
     exclude = {tuple(p.split('/')) for p in selection.exclude}
     include = {tuple(p.split('/')) for p in selection.include} - exclude
     if not include:
-        return {}
+        return
 
     def may_select_below(parts):
         candidates = descendant_patterns(parts, include)
         excluded = descendant_patterns(parts, exclude)
         return any(not any(match_parts(candidate, pattern, segment_covered) for pattern in excluded)
                    for candidate in candidates)
-    result = {}
-    total = 0
+
+    count = total = 0
+
     def directory_error(error):
         # An unreadable directory is unavailable evidence, not mass deletion.
         raise error
@@ -210,7 +215,7 @@ def snapshot(root: Path, selection: Selection) -> dict[str, str]:
         )
         for name in sorted(files):
             path = parent / name
-            if name in SKIP_FILES or path.suffix.lower() != '.md' or path.is_symlink():
+            if name in SKIP_FILES or path.suffix.lower() != '.md':
                 continue
             relative = path.relative_to(root)
             if not selection.selects(relative.parts):
@@ -218,14 +223,104 @@ def snapshot(root: Path, selection: Selection) -> dict[str, str]:
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 continue
-            if info.st_size > MAX_FILE or total + info.st_size > MAX_TOTAL or len(result) >= MAX_FILES:
+            if info.st_size > MAX_FILE or total + info.st_size > MAX_TOTAL or count >= MAX_FILES:
                 raise ValueError('selected document snapshot exceeds limits')
-            with path.open('rb') as stream:
-                contents = stream.read(MAX_FILE + 1)
-            if len(contents) > MAX_FILE or total + len(contents) > MAX_TOTAL:
+            count += 1
+            total += info.st_size
+            yield relative.as_posix(), path, info
+
+
+def read_cache(path: Path) -> dict:
+    """A missing or unreadable cache costs only a fresh read of the documents."""
+    try:
+        if path.stat().st_size <= 8 * 1024 * 1024:
+            entries = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(entries, dict) and len(entries) <= MAX_FILES:
+                return entries
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def cached_hash(entry, info: os.stat_result) -> str | None:
+    if (isinstance(entry, list) and len(entry) == 3
+            and type(entry[0]) is int and type(entry[1]) is int
+            and entry[:2] == [info.st_size, info.st_mtime_ns]
+            and isinstance(entry[2], str) and len(entry[2]) == 64
+            and all(c in '0123456789abcdef' for c in entry[2])):
+        return entry[2]
+    return None
+
+
+def document_hash(path: Path, info: os.stat_result) -> str:
+    # A worker can start after the walk has moved on. Never associate bytes
+    # from a replacement or a changing file with the earlier metadata.
+    def check_file(stream):
+        actual = os.fstat(stream.fileno())
+        if (not os.path.samestat(info, actual) or actual.st_size != info.st_size
+                or actual.st_mtime_ns != info.st_mtime_ns):
+            raise ValueError('document changed during snapshot')
+
+    with path.open('rb') as stream:
+        check_file(stream)
+        contents = stream.read(info.st_size + 1)
+        check_file(stream)
+    if len(contents) != info.st_size:
+        raise ValueError('document changed during snapshot')
+    return hashlib.sha256(contents).hexdigest()
+
+
+def read_document(path: Path, info: os.stat_result) -> list:
+    """Return a cache entry for a document, reading it again if it changes meanwhile.
+
+    Another session can save a document between the walk and the read. Failing
+    at once would skip the whole event, and a Stop is not delivered again, so
+    the turn's own changes would never be counted. Take the metadata again a
+    bounded number of times; a document that keeps changing still fails.
+    """
+    for attempt in range(READ_ATTEMPTS):
+        if attempt:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('document changed during snapshot')
+            if info.st_size > MAX_FILE:
                 raise ValueError('selected document snapshot exceeds limits')
-            result[relative.as_posix()] = hashlib.sha256(contents).hexdigest()
-            total += len(contents)
+        try:
+            return [info.st_size, info.st_mtime_ns, document_hash(path, info)]
+        except ValueError:
+            if attempt == READ_ATTEMPTS - 1:
+                raise
+    raise ValueError('document changed during snapshot')
+
+
+def snapshot(root: Path, selection: Selection, cache: dict | None = None) -> dict:
+    """Build a complete replacement cache. Only the hashes enter turn baselines."""
+    result = {}
+    pending = deque()
+
+    def finish_one():
+        name, future = pending.popleft()
+        result[name] = future.result()
+
+    with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
+        for name, path, info in selected_documents(root, selection):
+            digest = cached_hash(cache.get(name), info) if cache else None
+            if digest is not None:
+                result[name] = [info.st_size, info.st_mtime_ns, digest]
+                continue
+            try:
+                future = pool.submit(read_document, path, info)
+            except RuntimeError as error:
+                raise OSError('document reader unavailable') from error
+            pending.append((name, future))
+            # Overlap directory traversal with reads without queuing the entire tree.
+            if len(pending) >= 2 * READ_WORKERS:
+                finish_one()
+        while pending:
+            finish_one()
+    # A document read again can have grown past the size the walk counted.
+    if sum(entry[0] for entry in result.values()) > MAX_TOTAL:
+        raise ValueError('selected document snapshot exceeds limits')
     return result
 
 
@@ -314,7 +409,7 @@ def read_state(path: Path, root: Path) -> dict:
     return data
 
 
-def write_state(path: Path, data: dict):
+def write_json(path: Path, data: dict):
     # Replacement while holding the workspace lock prevents partial state and
     # lost counter increments from concurrent agent sessions.
     fd, temporary = tempfile.mkstemp(prefix='.state-', dir=path.parent)
@@ -485,14 +580,29 @@ def handle(event: dict, args) -> dict | None:
     settings = hook_settings(root, args)
     selection = settings.selection
     path = workspace_state_path(root, args.state_dir)
-    current = snapshot(root, selection)
+    # Atomic replacement lets sessions read hints without holding the state
+    # lock during I/O. Reload authoritative counters and baselines under lock.
+    cache_path = path.with_name('hashes-v1.json')
+    previous = read_cache(cache_path)
+    entries = snapshot(root, selection, previous)
+    current = {name: entry[2] for name, entry in entries.items()}
     now = time.time()
     sid = event['session_id']
     with workspace_lock(path.with_suffix('.lock')):
         data = read_state(path, root)
+
+        def save_observation():
+            write_json(path, data)
+            if entries != previous:
+                try:
+                    write_json(cache_path, entries)
+                except OSError:
+                    # A cache write must never suppress an already counted request.
+                    print('Ascent observer could not save document hashes.', file=sys.stderr)
+
         if kind.startswith('Subagent'):
             if observe_subagent(kind, data, sid, identity, current, selection, now):
-                write_state(path, data)
+                save_observation()
             return None
         turn = identity
         sessions = data['sessions']
@@ -507,7 +617,7 @@ def handle(event: dict, args) -> dict | None:
             if carried:
                 sessions[sid]['carried'] = carried
             prune(sessions, sid, now)
-            write_state(path, data)
+            save_observation()
             return None
         if session is None or session['turn_id'] != turn or session['handled']:
             return None
@@ -548,7 +658,7 @@ def handle(event: dict, args) -> dict | None:
                 data.update(count=0, pending=[])
                 if paths or removed:
                     output = refinement_request(root, paths, removed, path, settings.guidance)
-        write_state(path, data)
+        save_observation()
         return output
 
 

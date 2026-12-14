@@ -1,4 +1,4 @@
-"""Behavioral checks through the hook's public stdin/stdout interface."""
+"""Behavioral checks through the hook interface and instrumented file reads."""
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
@@ -7,10 +7,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Barrier
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'skills/ascent/scripts/ascent_hook.py'
-# The request text is compared with the script's constants, loaded without running main().
+# Load the hook without running main() so tests can instrument file access.
 _spec = importlib.util.spec_from_file_location('ascent_hook', SCRIPT)
 HOOK = importlib.util.module_from_spec(_spec)
 sys.modules.setdefault('ascent_hook', HOOK)  # dataclasses resolve annotations through sys.modules
@@ -443,6 +446,161 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(report['stage'], 'snapshot')
         self.assertEqual(report['error'], 'ValueError')
         self.assertFalse(self.state_dir.exists())
+
+    def test_only_cache_misses_are_opened_across_events(self):
+        note = self.change(text='old')
+        self.call('UserPromptSubmit')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        event = dict(cwd=str(self.workspace), session_id='s1', agent_id='writer', turn_id='t1')
+        opened = []
+        original = Path.open
+
+        def track(path, *a, **kw):
+            if path.suffix == '.md':
+                opened.append(path.name)
+            return original(path, *a, **kw)
+
+        with patch.object(Path, 'open', track):
+            HOOK.handle(dict(event, hook_event_name='SubagentStart'), args)
+            self.assertEqual(opened, [])
+            timestamp = note.stat().st_mtime_ns
+            note.write_bytes(b'new')
+            os.utime(note, ns=(timestamp, timestamp + 2_000_000_000))
+            opened.clear()
+            HOOK.handle(dict(event, hook_event_name='SubagentStop'), args)
+            self.assertEqual(opened, [note.name])
+            opened.clear()
+            HOOK.handle(dict(event, hook_event_name='Stop'), args)
+            self.assertEqual(opened, [])
+        self.assertEqual(self.state()['pending'], [note.name])
+        self.assertEqual(self.state()['count'], 1)
+
+    def test_size_change_at_same_time_and_timestamp_only_change(self):
+        note = self.change(text='first')
+        timestamp = note.stat().st_mtime_ns
+        self.call('UserPromptSubmit')
+        note.write_bytes(b'longer')
+        os.utime(note, ns=(timestamp, timestamp))
+        self.call('Stop')
+        self.call('UserPromptSubmit', turn='two')
+        os.utime(note, ns=(timestamp, timestamp - 2_000_000_000))
+        self.call('Stop', turn='two')
+        self.assertEqual(self.state()['count'], 1)
+        self.assertEqual(self.state()['pending'], [note.name])
+
+    def test_bad_cache_and_missing_cache_preserve_turn_baseline(self):
+        note = self.change()
+        self.call('UserPromptSubmit')
+        cache = next(self.state_dir.glob('*/hashes-v1.json'))
+        cache.write_text('{broken')
+        self.change(text='a longer value after corruption')
+        self.call('Stop')
+        cache.unlink()
+        self.call('UserPromptSubmit', turn='two')
+        cache.write_text(json.dumps({note.name: [note.stat().st_size, note.stat().st_mtime_ns, 'bad']}))
+        self.call('Stop', turn='two')
+        self.assertEqual(self.state()['count'], 1)
+        self.assertEqual(self.state()['pending'], [note.name])
+
+    def test_failed_parallel_read_preserves_state_and_cache(self):
+        self.call('UserPromptSubmit')
+        before = {p: p.read_bytes() for p in self.state_dir.rglob('*.json')}
+        self.change('a.md')
+        self.change('b.md')
+        original = Path.open
+        barrier = Barrier(2, timeout=3)
+
+        def fail_one(path, *a, **kw):
+            if path.name in ('a.md', 'b.md'):
+                barrier.wait()
+                if path.name == 'b.md':
+                    raise PermissionError
+            return original(path, *a, **kw)
+
+        event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        with patch.object(Path, 'open', fail_one), self.assertRaises(PermissionError):
+            HOOK.handle(event, args)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.state_dir.rglob('*.json')})
+        self.call('Stop')
+        self.assertEqual(self.state()['pending'], ['a.md', 'b.md'])
+
+    def test_worker_rejects_replaced_file_before_reading(self):
+        note = self.change(text='old')
+        info = note.lstat()
+        replacement = self.change('replacement.md', 'new')
+        os.utime(replacement, ns=(info.st_mtime_ns, info.st_mtime_ns))
+        replacement.replace(note)
+        with self.assertRaises(ValueError):
+            HOOK.document_hash(note, info)
+
+    def test_document_changed_during_snapshot_is_read_again(self):
+        self.call('UserPromptSubmit')
+        self.change('own.md', 'edited in this turn')
+        log = self.change('log.md', 'one\n')
+        original = HOOK.document_hash
+        writes = []
+
+        def racing(path, info):
+            # Another writer saves the document after the walk has taken its metadata.
+            if path.name == 'log.md' and len(writes) < limit:
+                writes.append(path)
+                with path.open('a') as stream:
+                    stream.write('more\n')
+            return original(path, info)
+
+        event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        limit = HOOK.READ_ATTEMPTS
+        with patch.object(HOOK, 'document_hash', racing), self.assertRaises(ValueError):
+            HOOK.handle(event, args)
+        self.assertFalse(self.state()['sessions']['s1']['handled'])
+        writes.clear()
+        limit = 1
+        with patch.object(HOOK, 'document_hash', racing):
+            HOOK.handle(event, args)
+        self.assertEqual(writes, [log])
+        self.assertEqual(self.state()['pending'], ['log.md', 'own.md'])
+        self.assertEqual(self.state()['count'], 1)
+        cache = json.loads(next(self.state_dir.glob('*/hashes-v1.json')).read_text())
+        self.assertEqual(cache['log.md'][:2], [log.stat().st_size, log.stat().st_mtime_ns])
+        self.call('UserPromptSubmit', turn='two')
+        self.call('Stop', turn='two')
+        self.assertEqual(self.state()['count'], 1)
+
+    def test_cache_write_failure_does_not_suppress_request(self):
+        self.call('UserPromptSubmit')
+        cache = next(self.state_dir.glob('*/hashes-v1.json'))
+        cache.unlink()
+        cache.mkdir()
+        self.change()
+        result = self.call('Stop', interval=1)
+        self.assertEqual(result['decision'], 'block')
+        self.assertEqual(self.state()['last_request']['paths'], ['knowledge.md'])
+
+    def test_diagnosis_opens_even_a_cached_document(self):
+        self.call('UserPromptSubmit')
+        original = Path.open
+
+        def fail_read(path, *a, **kw):
+            if path.name == 'README.md':
+                raise PermissionError
+            return original(path, *a, **kw)
+
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        with patch.object(Path, 'open', fail_read):
+            report = HOOK.diagnose(self.workspace, args)
+        self.assertEqual((report['stage'], report['error']), ('snapshot', 'PermissionError'))
+
+    def test_cached_documents_count_toward_limits(self):
+        self.call('UserPromptSubmit')
+        self.change('other.md', 'x')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+        for limit in ('MAX_FILES', 'MAX_TOTAL'):
+            with self.subTest(limit=limit), patch.object(HOOK, limit, 1), self.assertRaises(ValueError):
+                HOOK.handle(event, args)
+        self.assertFalse(self.state()['sessions']['s1']['handled'])
 
     def test_unchanged_turn_does_not_increment(self):
         self.change(text='pre-existing work')
