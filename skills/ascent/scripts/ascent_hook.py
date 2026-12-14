@@ -143,8 +143,17 @@ def workspace_guidance(hook: dict) -> Guidance:
 
 
 def read_user_instruction(value: str) -> str:
-    """Read the instruction a user's registration names, validated like a workspace instruction."""
-    path = Path(value).expanduser()
+    """Read the instruction a user's registration names.
+
+    Unlike a workspace instruction, its length is counted after trimming,
+    since a file usually ends with a newline.
+    """
+    try:
+        path = Path(value).expanduser()
+    except RuntimeError as error:
+        # An unknown ~user or a missing home directory must fail open like
+        # other invalid options rather than escape as a traceback.
+        raise ValueError('--instruction-file has an unexpandable home directory') from error
     # A relative path would resolve against each event's directory.
     if not path.is_absolute():
         raise ValueError('--instruction-file must be an absolute path')
@@ -161,9 +170,14 @@ def read_user_instruction(value: str) -> str:
     return instruction
 
 
-def add_user_instruction(guidance: Guidance, instruction: str | None) -> Guidance:
-    if instruction is None:
+def add_user_instruction(guidance: Guidance, args) -> Guidance:
+    # Read only for a recognized workspace, so a missing or blocking file
+    # cannot affect sessions elsewhere. The file is read at each event,
+    # because users are expected to edit it without re-registering the hook.
+    value = getattr(args, 'instruction_file', None)
+    if value is None:
         return guidance
+    instruction = read_user_instruction(value)
     return Guidance(f'{guidance.source}+user', f'{guidance.text} {USER_INSTRUCTION_LABEL} {instruction}')
 
 
@@ -175,8 +189,7 @@ def hook_settings(root: Path, args) -> HookSettings:
     includes = hook.get('include', args.include or list(DEFAULT_INCLUDES))
     selection = Selection(pattern_list(includes, 'hook.include'),
                           pattern_list(hook.get('exclude', []), 'hook.exclude', allow_empty=True))
-    guidance = add_user_instruction(workspace_guidance(hook), getattr(args, 'user_instruction', None))
-    return HookSettings(selection, guidance)
+    return HookSettings(selection, workspace_guidance(hook))
 
 
 def matches(parts: tuple[str, ...], patterns: list[str]) -> bool:
@@ -489,7 +502,9 @@ def diagnose(workspace: Path, args) -> dict:
         report.update(workspace=str(root), stage='config')
         settings = hook_settings(root, args)
         selection = settings.selection
-        report.update(**selection.fields(), guidance=settings.guidance.source, stage='state-location')
+        report.update(stage='instruction-file')
+        guidance = add_user_instruction(settings.guidance, args)
+        report.update(**selection.fields(), guidance=guidance.source, stage='state-location')
         path = workspace_state_path(root, args.state_dir)
         report.update(state_path=str(path), stage='snapshot')
         current = snapshot(root, selection)
@@ -612,6 +627,7 @@ def handle(event: dict, args) -> dict | None:
         return None
     settings = hook_settings(root, args)
     selection = settings.selection
+    guidance = add_user_instruction(settings.guidance, args)
     path = workspace_state_path(root, args.state_dir)
     # Atomic replacement lets sessions read hints without holding the state
     # lock during I/O. Reload authoritative counters and baselines under lock.
@@ -690,7 +706,7 @@ def handle(event: dict, args) -> dict | None:
                                         'time': now, 'changed_turns': data['count']}
                 data.update(count=0, pending=[])
                 if paths or removed:
-                    output = refinement_request(root, paths, removed, path, settings.guidance)
+                    output = refinement_request(root, paths, removed, path, guidance)
         save_observation()
         return output
 
@@ -714,8 +730,6 @@ def main() -> int:
             raise ValueError('interval must be positive')
         if args.include:
             pattern_list(args.include, '--include')
-        args.user_instruction = (read_user_instruction(args.instruction_file)
-                                 if args.instruction_file is not None else None)
         if args.diagnose is not None:
             report = diagnose(args.diagnose, args)
             print(json.dumps(report, ensure_ascii=False))

@@ -135,12 +135,17 @@ Users may see only the last message of this turn, so end this pass by restating 
 
 The option works as follows:
 
-- **Position**: The user instruction follows the default guidance and any workspace instruction, and cannot replace either.
+- **Position**: The user instruction follows whatever guidance the request already holds, the default, the workspace instruction, or both, and cannot replace it.
   The request labels it `User instruction from --instruction-file:`, and the closing limit names the instructions present.
 - **Validation**: The path must be absolute after expanding `~`.
   The file must hold UTF-8 text, optionally with a byte-order mark, of at most 4,000 characters after trimming surrounding whitespace.
-  A missing, unreadable, oversized, empty, or invalid file is an option error, so events skip observation as with an invalid `--include`.
+  Files larger than 16,064 bytes are refused before trimming rather than truncated.
+- **Failures**: A missing, unreadable, oversized, empty, or invalid file skips observation for that event, and saved state stays unchanged.
+  The hook reads the file only for a marked workspace, so sessions elsewhere are unaffected.
+  A file that is briefly invalid, such as while an editor rewrites it, can leave that turn uncounted.
 - **Timing**: The hook reads the file at each event, so an edit takes effect at the next `Stop` without changing the registered command.
+- **Trust**: Editing the file changes what passes are asked to do without any host review of the hook command.
+  Keep it where only its user can write.
 - **Hosts**: Each host registers the hook separately, so a host can pass its own file or none.
 
 ## Selected documents and state
@@ -274,6 +279,7 @@ The response's `status` and `stage` fields are read as follows:
 - **No marker**: `status: "not-ascent"` with `stage: "marker"` means the directory has no workspace marker.
 - **Invalid marker or configuration**: An invalid marker type reports `status: "error"` with `stage: "marker"`.
   Invalid or unreadable contents report `stage: "config"` and include the resolved workspace path.
+- **Invalid instruction file**: A file named by `--instruction-file` that cannot be used reports `stage: "instruction-file"`.
 - **Inspection failures**: Inspection failures return `status: "error"`, the failing stage and exception type, and exit status 1.
   Ordinary event handling retains its fail-open behavior.
 - **Invalid options**: Invalid diagnostic arguments use the same error response with `stage: "options"`, including argument-parsing failures.

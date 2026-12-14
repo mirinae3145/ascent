@@ -233,15 +233,40 @@ class HooksTest(unittest.TestCase):
         options = self.instruction_file('\ufeff  Restate the earlier answer.\n\n')
         self.call('UserPromptSubmit', options=options)
         self.change()
-        # The file is read at each event, so an edit reaches the next Stop.
-        self.instruction_file('Restate the answer in full.\n')
         output = self.call('Stop', interval=1, options=options)
         self.assertTrue(output['reason'].startswith(
             HOOK.REQUEST_OPENING + ' ' + HOOK.DEFAULT_GUIDANCE
-            + ' User instruction from --instruction-file: Restate the answer in full. '
+            + ' User instruction from --instruction-file: Restate the earlier answer. '
             + HOOK.REQUEST_LIMITS + ' ' + HOOK.USER_INSTRUCTION_LIMIT + ' Workspace: '))
         self.assertNotIn(HOOK.INSTRUCTION_LIMIT, output['reason'])
         self.assertEqual(self.diagnose(options)[1]['guidance'], 'default+user')
+
+    def test_user_instruction_edits_reach_the_next_stop(self):
+        options = self.instruction_file('Restate the earlier answer.')
+        self.call('UserPromptSubmit', options=options)
+        self.change()
+        self.instruction_file('Restate the answer in full.')
+        output = self.call('Stop', interval=1, options=options)
+        self.assertIn('User instruction from --instruction-file: Restate the answer in full. ', output['reason'])
+
+    def test_user_instruction_file_limits(self):
+        path = self.base / 'instruction.txt'
+        for text in ['x' * HOOK.MAX_INSTRUCTION, '\U0001F600' * HOOK.MAX_INSTRUCTION]:
+            with self.subTest(length=len(text.encode('utf-8'))):
+                path.write_text(text + '\n', encoding='utf-8')
+                self.assertEqual(HOOK.read_user_instruction(str(path)), text)
+        with patch.dict(os.environ, {'HOME': str(self.base)}):
+            path.write_text('From home.', encoding='utf-8')
+            self.assertEqual(HOOK.read_user_instruction('~/instruction.txt'), 'From home.')
+
+    def test_instruction_file_is_not_read_outside_workspaces(self):
+        other = self.base / 'other'
+        other.mkdir()
+        event = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's1', 'turn_id': 't1', 'cwd': str(other)}
+        result = subprocess.run([sys.executable, str(SCRIPT), '--state-dir', str(self.state_dir),
+                                 '--instruction-file', str(self.base / 'absent.txt')],
+                                input=json.dumps(event), capture_output=True, text=True, timeout=8)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
 
     def test_user_instruction_follows_the_workspace_instruction(self):
         options = self.instruction_file('Restate the answer.')
@@ -262,20 +287,24 @@ class HooksTest(unittest.TestCase):
 
     def test_invalid_instruction_file_fails_open(self):
         cases = [
-            ('relative', lambda: ['--instruction-file', 'instruction.txt']),
-            ('missing', lambda: ['--instruction-file', str(self.base / 'absent.txt')]),
-            ('empty', lambda: self.instruction_file('')),
-            ('blank', lambda: self.instruction_file(' \n\t\n')),
-            ('too long', lambda: self.instruction_file('x' * (HOOK.MAX_INSTRUCTION + 1))),
-            ('oversized', lambda: self.instruction_file('a' + ' ' * (4 * HOOK.MAX_INSTRUCTION + 64))),
-            ('invalid utf-8', lambda: self.instruction_file(b'\xff\xfe instruction')),
+            ('relative', 'ValueError', lambda: ['--instruction-file', 'instruction.txt']),
+            ('unexpandable home', 'ValueError', lambda: ['--instruction-file', '~ascent-no-such-user/i.txt']),
+            ('missing', 'FileNotFoundError', lambda: ['--instruction-file', str(self.base / 'absent.txt')]),
+            ('directory', None, lambda: ['--instruction-file', str(self.base)]),
+            ('empty', 'ValueError', lambda: self.instruction_file('')),
+            ('blank', 'ValueError', lambda: self.instruction_file(' \n\t\n')),
+            ('too long', 'ValueError', lambda: self.instruction_file('x' * (HOOK.MAX_INSTRUCTION + 1))),
+            ('oversized', 'ValueError', lambda: self.instruction_file('a' + ' ' * (4 * HOOK.MAX_INSTRUCTION + 64))),
+            ('invalid utf-8', 'UnicodeDecodeError', lambda: self.instruction_file(b'\xff\xfe instruction')),
         ]
-        for name, make_options in cases:
+        for name, error, make_options in cases:
             with self.subTest(case=name):
                 options = make_options()
                 result, report = self.diagnose(options)
                 self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertEqual(report['stage'], 'options')
+                self.assertEqual(report['stage'], 'instruction-file')
+                if error:  # Opening a directory fails with a platform-specific OSError.
+                    self.assertEqual(report['error'], error)
                 self.assertIsNone(self.call('UserPromptSubmit', options=options))
                 self.change(text=name)
                 self.assertIsNone(self.call('Stop', interval=1, options=options))
