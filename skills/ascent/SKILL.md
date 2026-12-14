@@ -148,7 +148,7 @@ A dated historical section may describe conditions within that period in the pre
 When moving or updating a passage, preserve its temporal scope.
 Clarify an ambiguous observation period rather than requiring a date on every sentence.
 
-### Selecting what to record
+### Attributing decisions
 
 Keep confirmed findings, assumptions, proposals, and open questions distinguishable.
 Keep what a person said, including the reasons and the scope they gave, distinguishable from the agent's interpretation, proposals, and defaults.
@@ -157,6 +157,8 @@ When attributing a decision, check the person's own words in the context of the 
 If the original exchange is unavailable, limit attribution to what the surviving records support.
 Preserve who proposed or decided what, its scope, and whether it was tentative.
 Leave reasons and implications they did not state or confirm as interpretations.
+
+### Selecting what to record
 
 Checking operational state does not by itself warrant recording it.
 Do not routinely persist readily queryable facts, such as whether commits have been pushed, a working tree is clean, or a device is connected.
