@@ -128,7 +128,7 @@ The settings work as follows:
 
 ## Selected documents and state
 
-The hook observes a bounded set of documents and keeps only paths, hashes, and counters, outside the workspace.
+The hook observes a bounded set of documents and stores observation state outside the workspace.
 
 ### Selected documents
 
@@ -182,9 +182,21 @@ Choose the list as follows:
 - **Keeping it current**: When work adds a record location to a workspace that lists `hook.include`, add it to the list in the same change.
   Documents in an unlisted location are not observed.
 
+### Reusing document hashes
+
+Opening every document at every event can delay a turn on network storage.
+The hook still lists selected files on each event so that it detects additions and removals.
+For each path it reuses the last SHA-256 hash if the byte count and modification time in nanoseconds both match.
+It reads new or changed files with up to eight workers.
+A timestamp change alone triggers a read but only a different hash counts as a content change.
+
+An edit that preserves both size and modification time can go undetected, including on filesystems that round timestamps.
+A cache hit also skips checking whether the file can still be opened.
+Use `--diagnose` for a full read that leaves the cache untouched.
+
 ### Saved state
 
-Only path names and SHA-256 hashes are retained, together with counters, turn, session, and subagent identifiers, and request metadata.
+The hook retains paths, file sizes, modification times, SHA-256 hashes, counters, turn, session and subagent identifiers, and request metadata.
 There is no transcript collection, network call, or stored document content.
 State is stored and limited as follows:
 
@@ -192,6 +204,9 @@ State is stored and limited as follows:
   `--state-dir PATH` overrides it and must remain outside the workspace.
 - **Separation**: Each workspace worktree has its own state keyed by its canonical directory.
   Sessions reusing that directory share its pending paths.
+- **Hash cache**: A separate `hashes-v1.json` beside the worktree's `state.json` holds one snapshot for reuse across sessions.
+  Missing or invalid cache entries cause fresh reads.
+  The cache is independent of the baselines used to compare each turn or subagent run.
 - **Pruning**: Session and subagent snapshots older than 30 days and excess inactive entries are pruned; the workspace counter and pending set persist.
 - **Size limits**: The observer refuses oversized snapshots (2 MiB per file, 16 MiB total, 2,000 selected files) rather than comparing a partial snapshot.
 
