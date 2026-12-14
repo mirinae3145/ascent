@@ -255,9 +255,16 @@ class HooksTest(unittest.TestCase):
             with self.subTest(length=len(text.encode('utf-8'))):
                 path.write_text(text + '\n', encoding='utf-8')
                 self.assertEqual(HOOK.read_user_instruction(str(path)), text)
-        with patch.dict(os.environ, {'HOME': str(self.base)}):
-            path.write_text('From home.', encoding='utf-8')
+
+    def test_instruction_file_expands_home(self):
+        self.instruction_file('From home.')
+        with patch.dict(os.environ, {'HOME': str(self.base), 'USERPROFILE': str(self.base)}):
             self.assertEqual(HOOK.read_user_instruction('~/instruction.txt'), 'From home.')
+
+    def test_unexpandable_instruction_home_is_an_option_error(self):
+        with patch.object(Path, 'expanduser', side_effect=RuntimeError):
+            with self.assertRaisesRegex(ValueError, 'unexpandable home'):
+                HOOK.read_user_instruction('~/instruction.txt')
 
     def test_instruction_file_is_not_read_outside_workspaces(self):
         other = self.base / 'other'
@@ -288,7 +295,6 @@ class HooksTest(unittest.TestCase):
     def test_invalid_instruction_file_fails_open(self):
         cases = [
             ('relative', 'ValueError', lambda: ['--instruction-file', 'instruction.txt']),
-            ('unexpandable home', 'ValueError', lambda: ['--instruction-file', '~ascent-no-such-user/i.txt']),
             ('missing', 'FileNotFoundError', lambda: ['--instruction-file', str(self.base / 'absent.txt')]),
             ('directory', None, lambda: ['--instruction-file', str(self.base)]),
             ('empty', 'ValueError', lambda: self.instruction_file('')),
