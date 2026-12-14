@@ -25,6 +25,7 @@ MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 16 * 1024 * 1024
 MAX_FILES = 2000
 READ_WORKERS = 8
+READ_ATTEMPTS = 3
 WORKSPACE_FILE = '.ascent.toml'
 MAX_INSTRUCTION = 4000
 
@@ -269,14 +270,37 @@ def document_hash(path: Path, info: os.stat_result) -> str:
     return hashlib.sha256(contents).hexdigest()
 
 
+def read_document(path: Path, info: os.stat_result) -> list:
+    """Return a cache entry for a document, reading it again if it changes meanwhile.
+
+    Another session can save a document between the walk and the read. Failing
+    at once would skip the whole event, and a Stop is not delivered again, so
+    the turn's own changes would never be counted. Take the metadata again a
+    bounded number of times; a document that keeps changing still fails.
+    """
+    for attempt in range(READ_ATTEMPTS):
+        if attempt:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('document changed during snapshot')
+            if info.st_size > MAX_FILE:
+                raise ValueError('selected document snapshot exceeds limits')
+        try:
+            return [info.st_size, info.st_mtime_ns, document_hash(path, info)]
+        except ValueError:
+            if attempt == READ_ATTEMPTS - 1:
+                raise
+    raise ValueError('document changed during snapshot')
+
+
 def snapshot(root: Path, selection: Selection, cache: dict | None = None) -> dict:
     """Build a complete replacement cache. Only the hashes enter turn baselines."""
     result = {}
     pending = deque()
 
     def finish_one():
-        name, info, future = pending.popleft()
-        result[name] = [info.st_size, info.st_mtime_ns, future.result()]
+        name, future = pending.popleft()
+        result[name] = future.result()
 
     with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
         for name, path, info in selected_documents(root, selection):
@@ -285,15 +309,18 @@ def snapshot(root: Path, selection: Selection, cache: dict | None = None) -> dic
                 result[name] = [info.st_size, info.st_mtime_ns, digest]
                 continue
             try:
-                future = pool.submit(document_hash, path, info)
+                future = pool.submit(read_document, path, info)
             except RuntimeError as error:
                 raise OSError('document reader unavailable') from error
-            pending.append((name, info, future))
+            pending.append((name, future))
             # Overlap directory traversal with reads without queuing the entire tree.
             if len(pending) >= 2 * READ_WORKERS:
                 finish_one()
         while pending:
             finish_one()
+    # A document read again can have grown past the size the walk counted.
+    if sum(entry[0] for entry in result.values()) > MAX_TOTAL:
+        raise ValueError('selected document snapshot exceeds limits')
     return result
 
 

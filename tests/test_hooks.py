@@ -534,6 +534,40 @@ class HooksTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             HOOK.document_hash(note, info)
 
+    def test_document_changed_during_snapshot_is_read_again(self):
+        self.call('UserPromptSubmit')
+        self.change('own.md', 'edited in this turn')
+        log = self.change('log.md', 'one\n')
+        original = HOOK.document_hash
+        writes = []
+
+        def racing(path, info):
+            # Another writer saves the document after the walk has taken its metadata.
+            if path.name == 'log.md' and len(writes) < limit:
+                writes.append(path)
+                with path.open('a') as stream:
+                    stream.write('more\n')
+            return original(path, info)
+
+        event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        limit = HOOK.READ_ATTEMPTS
+        with patch.object(HOOK, 'document_hash', racing), self.assertRaises(ValueError):
+            HOOK.handle(event, args)
+        self.assertFalse(self.state()['sessions']['s1']['handled'])
+        writes.clear()
+        limit = 1
+        with patch.object(HOOK, 'document_hash', racing):
+            HOOK.handle(event, args)
+        self.assertEqual(writes, [log])
+        self.assertEqual(self.state()['pending'], ['log.md', 'own.md'])
+        self.assertEqual(self.state()['count'], 1)
+        cache = json.loads(next(self.state_dir.glob('*/hashes-v1.json')).read_text())
+        self.assertEqual(cache['log.md'][:2], [log.stat().st_size, log.stat().st_mtime_ns])
+        self.call('UserPromptSubmit', turn='two')
+        self.call('Stop', turn='two')
+        self.assertEqual(self.state()['count'], 1)
+
     def test_cache_write_failure_does_not_suppress_request(self):
         self.call('UserPromptSubmit')
         cache = next(self.state_dir.glob('*/hashes-v1.json'))

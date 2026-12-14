@@ -192,6 +192,7 @@ A timestamp change alone triggers a read but only a different hash counts as a c
 
 An edit that preserves both size and modification time can go undetected, including on filesystems that round timestamps.
 A cache hit also skips checking whether the file can still be opened.
+A file that changes while it is read is read again, and the event is skipped only if it changes during all three attempts.
 Use `--diagnose` for a full read that leaves the cache untouched.
 
 ### Saved state
