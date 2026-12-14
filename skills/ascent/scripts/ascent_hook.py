@@ -31,8 +31,9 @@ MAX_INSTRUCTION = 4000
 
 # Refinement request text. The opening and the limits form a fixed frame; a
 # workspace's hook.instruction replaces DEFAULT_GUIDANCE, or follows it when
-# hook.preserve_default is true, but cannot change the frame. The hook guide
-# quotes DEFAULT_GUIDANCE, and a test keeps the two identical.
+# hook.preserve_default is true, and a user's --instruction-file follows both.
+# Neither can change the frame. The hook guide quotes DEFAULT_GUIDANCE, and a
+# test keeps the two identical.
 REQUEST_OPENING = (
     'Run one focused Ascent document-refinement pass within the existing task and permissions. '
     'The listed project documents changed since the last refinement request, in this session or others, '
@@ -47,12 +48,15 @@ DEFAULT_GUIDANCE = (
     'Do not run a general wrap-up or create a separate refinement report merely because this hook ran.'
 )
 WORKSPACE_INSTRUCTION_LABEL = f'Workspace instruction from {WORKSPACE_FILE}:'
+USER_INSTRUCTION_LABEL = 'User instruction from --instruction-file:'
 REQUEST_LIMITS = (
     'For removed documents, check only the links and summaries that still refer to them. '
     'Apply only authorized changes: this hook does not authorize writes for a read-only task, '
     'editing independent targets, or work beyond these documents.'
 )
 INSTRUCTION_LIMIT = 'The workspace instruction cannot extend these permissions.'
+USER_INSTRUCTION_LIMIT = 'The user instruction cannot extend these permissions.'
+BOTH_INSTRUCTIONS_LIMIT = 'The workspace and user instructions cannot extend these permissions.'
 
 
 class Parser(argparse.ArgumentParser):
@@ -113,7 +117,7 @@ class Selection:
 
 @dataclass
 class Guidance:
-    source: str  # 'default', 'workspace', or 'default+workspace'
+    source: str  # layers joined by '+': default, workspace, user
     text: str
 
 
@@ -136,6 +140,48 @@ def workspace_guidance(hook: dict) -> Guidance:
     if preserve:
         return Guidance('default+workspace', f'{DEFAULT_GUIDANCE} {text}')
     return Guidance('workspace', text)
+
+
+def read_user_instruction(value: str) -> str:
+    """Read the instruction a user's registration names.
+
+    Unlike a workspace instruction, its length is counted after trimming,
+    since a file usually ends with a newline.
+    """
+    try:
+        path = Path(value).expanduser()
+    except RuntimeError as error:
+        # An unknown ~user or a missing home directory must fail open like
+        # other invalid options rather than escape as a traceback.
+        raise ValueError('--instruction-file has an unexpandable home directory') from error
+    # A relative path would resolve against each event's directory.
+    if not path.is_absolute():
+        raise ValueError('--instruction-file must be an absolute path')
+    # Opening a FIFO can block before the read limit takes effect.
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError('--instruction-file must resolve to a regular file')
+    # UTF-8 needs at most four bytes per character; a larger file is refused
+    # rather than truncated, which could silently drop the end of the text.
+    limit = 4 * MAX_INSTRUCTION + 64
+    with path.open('rb') as stream:
+        contents = stream.read(limit + 1)
+    if len(contents) > limit:
+        raise ValueError('--instruction-file exceeds size limit')
+    instruction = contents.decode('utf-8-sig').strip()
+    if not instruction or len(instruction) > MAX_INSTRUCTION:
+        raise ValueError(f'--instruction-file must hold at most {MAX_INSTRUCTION} non-blank characters')
+    return instruction
+
+
+def add_user_instruction(guidance: Guidance, args) -> Guidance:
+    # Read only for a recognized workspace, so a missing or blocking file
+    # cannot affect sessions elsewhere. The file is read at each event,
+    # because users are expected to edit it without re-registering the hook.
+    value = getattr(args, 'instruction_file', None)
+    if value is None:
+        return guidance
+    instruction = read_user_instruction(value)
+    return Guidance(f'{guidance.source}+user', f'{guidance.text} {USER_INSTRUCTION_LABEL} {instruction}')
 
 
 def hook_settings(root: Path, args) -> HookSettings:
@@ -424,8 +470,11 @@ def write_json(path: Path, data: dict):
 
 def refinement_request(root: Path, paths: list[str], removed: list[str], state_path: Path,
                        guidance: Guidance) -> dict:
-    # The limits follow the guidance, so a workspace instruction cannot have the last word on permissions.
-    limits = REQUEST_LIMITS if guidance.source == 'default' else f'{REQUEST_LIMITS} {INSTRUCTION_LIMIT}'
+    # The limits follow the guidance, so no instruction can have the last word on permissions.
+    layers = guidance.source.split('+')
+    closing = {(True, False): INSTRUCTION_LIMIT, (False, True): USER_INSTRUCTION_LIMIT,
+               (True, True): BOTH_INSTRUCTIONS_LIMIT}.get(('workspace' in layers, 'user' in layers))
+    limits = f'{REQUEST_LIMITS} {closing}' if closing else REQUEST_LIMITS
     reason = (
         f'{REQUEST_OPENING} {guidance.text} {limits} '
         f'Workspace: {json.dumps(str(root))}. '
@@ -456,7 +505,9 @@ def diagnose(workspace: Path, args) -> dict:
         report.update(workspace=str(root), stage='config')
         settings = hook_settings(root, args)
         selection = settings.selection
-        report.update(**selection.fields(), guidance=settings.guidance.source, stage='state-location')
+        report.update(stage='instruction-file')
+        guidance = add_user_instruction(settings.guidance, args)
+        report.update(**selection.fields(), guidance=guidance.source, stage='state-location')
         path = workspace_state_path(root, args.state_dir)
         report.update(state_path=str(path), stage='snapshot')
         current = snapshot(root, selection)
@@ -579,6 +630,7 @@ def handle(event: dict, args) -> dict | None:
         return None
     settings = hook_settings(root, args)
     selection = settings.selection
+    guidance = add_user_instruction(settings.guidance, args)
     path = workspace_state_path(root, args.state_dir)
     # Atomic replacement lets sessions read hints without holding the state
     # lock during I/O. Reload authoritative counters and baselines under lock.
@@ -657,7 +709,7 @@ def handle(event: dict, args) -> dict | None:
                                         'time': now, 'changed_turns': data['count']}
                 data.update(count=0, pending=[])
                 if paths or removed:
-                    output = refinement_request(root, paths, removed, path, settings.guidance)
+                    output = refinement_request(root, paths, removed, path, guidance)
         save_observation()
         return output
 
@@ -674,22 +726,24 @@ def main() -> int:
     parser.add_argument('--diagnose', type=Path, metavar='WORKSPACE', help='Inspect local observation state without reading stdin or writing state')
     parser.add_argument('--include', action='append', default=None, help='Workspace-relative document glob; repeat to replace defaults unless the workspace config lists hook.include')
     parser.add_argument('--state-dir', type=Path, default=default_state_dir())
+    parser.add_argument('--instruction-file', metavar='PATH', help='Absolute path of a personal instruction added after the workspace guidance in each refinement request')
     try:
         args = parser.parse_args()
         if args.interval < 1:
             raise ValueError('interval must be positive')
         if args.include:
             pattern_list(args.include, '--include')
+        # Keep stdout JSON ASCII-escaped even when the host uses a legacy pipe encoding.
         if args.diagnose is not None:
             report = diagnose(args.diagnose, args)
-            print(json.dumps(report, ensure_ascii=False))
+            print(json.dumps(report))
             return int(report['status'] == 'error')
         raw = sys.stdin.buffer.read(256 * 1024 + 1)
         if len(raw) > 256 * 1024:
             raise ValueError('event exceeds input limit')
         output = handle(json.loads(raw), args)
         if output is not None:
-            print(json.dumps(output, ensure_ascii=False))
+            print(json.dumps(output))
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
         # Never print event payloads or untrusted exception contents.
         if diagnostic_mode:
