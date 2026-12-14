@@ -45,9 +45,9 @@ class HooksTest(unittest.TestCase):
             return json.loads(result.stdout)
         return None
 
-    def diagnose(self):
+    def diagnose(self, options=()):
         result = subprocess.run([sys.executable, str(SCRIPT), '--diagnose', str(self.workspace),
-                                 '--state-dir', str(self.state_dir)],
+                                 '--state-dir', str(self.state_dir), *options],
                                 input='not an event', capture_output=True, text=True, timeout=8)
         return result, json.loads(result.stdout)
 
@@ -220,6 +220,66 @@ class HooksTest(unittest.TestCase):
         reason = self.request('[hook]\npreserve_default = false\n')
         self.assertIn(HOOK.DEFAULT_GUIDANCE, reason)
         self.assertNotIn(HOOK.INSTRUCTION_LIMIT, reason)
+
+    def instruction_file(self, data):
+        path = self.base / 'instruction.txt'
+        if isinstance(data, str):
+            path.write_text(data, encoding='utf-8')
+        else:
+            path.write_bytes(data)
+        return ['--instruction-file', str(path)]
+
+    def test_user_instruction_follows_the_default_guidance(self):
+        options = self.instruction_file('\ufeff  Restate the earlier answer.\n\n')
+        self.call('UserPromptSubmit', options=options)
+        self.change()
+        # The file is read at each event, so an edit reaches the next Stop.
+        self.instruction_file('Restate the answer in full.\n')
+        output = self.call('Stop', interval=1, options=options)
+        self.assertTrue(output['reason'].startswith(
+            HOOK.REQUEST_OPENING + ' ' + HOOK.DEFAULT_GUIDANCE
+            + ' User instruction from --instruction-file: Restate the answer in full. '
+            + HOOK.REQUEST_LIMITS + ' ' + HOOK.USER_INSTRUCTION_LIMIT + ' Workspace: '))
+        self.assertNotIn(HOOK.INSTRUCTION_LIMIT, output['reason'])
+        self.assertEqual(self.diagnose(options)[1]['guidance'], 'default+user')
+
+    def test_user_instruction_follows_the_workspace_instruction(self):
+        options = self.instruction_file('Restate the answer.')
+        for marker, prefix, source in [
+                ('[hook]\ninstruction = "Keep a dated changelog."\n', HOOK.REQUEST_OPENING, 'workspace+user'),
+                ('[hook]\ninstruction = "Keep a dated changelog."\npreserve_default = true\n',
+                 HOOK.REQUEST_OPENING + ' ' + HOOK.DEFAULT_GUIDANCE, 'default+workspace+user')]:
+            with self.subTest(source=source):
+                (self.workspace / '.ascent.toml').write_text(marker, encoding='utf-8')
+                self.call('UserPromptSubmit', turn=source, options=options)
+                self.change(text=source)
+                output = self.call('Stop', turn=source, interval=1, options=options)
+                self.assertTrue(output['reason'].startswith(
+                    prefix + ' Workspace instruction from .ascent.toml: Keep a dated changelog. '
+                    'User instruction from --instruction-file: Restate the answer. '
+                    + HOOK.REQUEST_LIMITS + ' ' + HOOK.BOTH_INSTRUCTIONS_LIMIT + ' Workspace: '))
+                self.assertEqual(self.diagnose(options)[1]['guidance'], source)
+
+    def test_invalid_instruction_file_fails_open(self):
+        cases = [
+            ('relative', lambda: ['--instruction-file', 'instruction.txt']),
+            ('missing', lambda: ['--instruction-file', str(self.base / 'absent.txt')]),
+            ('empty', lambda: self.instruction_file('')),
+            ('blank', lambda: self.instruction_file(' \n\t\n')),
+            ('too long', lambda: self.instruction_file('x' * (HOOK.MAX_INSTRUCTION + 1))),
+            ('oversized', lambda: self.instruction_file('a' + ' ' * (4 * HOOK.MAX_INSTRUCTION + 64))),
+            ('invalid utf-8', lambda: self.instruction_file(b'\xff\xfe instruction')),
+        ]
+        for name, make_options in cases:
+            with self.subTest(case=name):
+                options = make_options()
+                result, report = self.diagnose(options)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(report['stage'], 'options')
+                self.assertIsNone(self.call('UserPromptSubmit', options=options))
+                self.change(text=name)
+                self.assertIsNone(self.call('Stop', interval=1, options=options))
+                self.assertFalse(self.state_dir.exists())
 
     def test_invalid_workspace_instruction_is_a_config_error(self):
         too_long = 'x' * (HOOK.MAX_INSTRUCTION + 1)

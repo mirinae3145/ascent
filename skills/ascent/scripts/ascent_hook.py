@@ -31,8 +31,9 @@ MAX_INSTRUCTION = 4000
 
 # Refinement request text. The opening and the limits form a fixed frame; a
 # workspace's hook.instruction replaces DEFAULT_GUIDANCE, or follows it when
-# hook.preserve_default is true, but cannot change the frame. The hook guide
-# quotes DEFAULT_GUIDANCE, and a test keeps the two identical.
+# hook.preserve_default is true, and a user's --instruction-file follows both.
+# Neither can change the frame. The hook guide quotes DEFAULT_GUIDANCE, and a
+# test keeps the two identical.
 REQUEST_OPENING = (
     'Run one focused Ascent document-refinement pass within the existing task and permissions. '
     'The listed project documents changed since the last refinement request, in this session or others, '
@@ -47,12 +48,15 @@ DEFAULT_GUIDANCE = (
     'Do not run a general wrap-up or create a separate refinement report merely because this hook ran.'
 )
 WORKSPACE_INSTRUCTION_LABEL = f'Workspace instruction from {WORKSPACE_FILE}:'
+USER_INSTRUCTION_LABEL = 'User instruction from --instruction-file:'
 REQUEST_LIMITS = (
     'For removed documents, check only the links and summaries that still refer to them. '
     'Apply only authorized changes: this hook does not authorize writes for a read-only task, '
     'editing independent targets, or work beyond these documents.'
 )
 INSTRUCTION_LIMIT = 'The workspace instruction cannot extend these permissions.'
+USER_INSTRUCTION_LIMIT = 'The user instruction cannot extend these permissions.'
+BOTH_INSTRUCTIONS_LIMIT = 'The workspace and user instructions cannot extend these permissions.'
 
 
 class Parser(argparse.ArgumentParser):
@@ -113,7 +117,7 @@ class Selection:
 
 @dataclass
 class Guidance:
-    source: str  # 'default', 'workspace', or 'default+workspace'
+    source: str  # layers joined by '+': default, workspace, user
     text: str
 
 
@@ -138,6 +142,31 @@ def workspace_guidance(hook: dict) -> Guidance:
     return Guidance('workspace', text)
 
 
+def read_user_instruction(value: str) -> str:
+    """Read the instruction a user's registration names, validated like a workspace instruction."""
+    path = Path(value).expanduser()
+    # A relative path would resolve against each event's directory.
+    if not path.is_absolute():
+        raise ValueError('--instruction-file must be an absolute path')
+    # UTF-8 needs at most four bytes per character; a larger file is refused
+    # rather than truncated, which could silently drop the end of the text.
+    limit = 4 * MAX_INSTRUCTION + 64
+    with path.open('rb') as stream:
+        contents = stream.read(limit + 1)
+    if len(contents) > limit:
+        raise ValueError('--instruction-file exceeds size limit')
+    instruction = contents.decode('utf-8-sig').strip()
+    if not instruction or len(instruction) > MAX_INSTRUCTION:
+        raise ValueError(f'--instruction-file must hold at most {MAX_INSTRUCTION} non-blank characters')
+    return instruction
+
+
+def add_user_instruction(guidance: Guidance, instruction: str | None) -> Guidance:
+    if instruction is None:
+        return guidance
+    return Guidance(f'{guidance.source}+user', f'{guidance.text} {USER_INSTRUCTION_LABEL} {instruction}')
+
+
 def hook_settings(root: Path, args) -> HookSettings:
     """Validate every workspace hook setting before documents or state are read."""
     hook = read_config(root).get('hook', {})
@@ -146,7 +175,8 @@ def hook_settings(root: Path, args) -> HookSettings:
     includes = hook.get('include', args.include or list(DEFAULT_INCLUDES))
     selection = Selection(pattern_list(includes, 'hook.include'),
                           pattern_list(hook.get('exclude', []), 'hook.exclude', allow_empty=True))
-    return HookSettings(selection, workspace_guidance(hook))
+    guidance = add_user_instruction(workspace_guidance(hook), getattr(args, 'user_instruction', None))
+    return HookSettings(selection, guidance)
 
 
 def matches(parts: tuple[str, ...], patterns: list[str]) -> bool:
@@ -424,8 +454,11 @@ def write_json(path: Path, data: dict):
 
 def refinement_request(root: Path, paths: list[str], removed: list[str], state_path: Path,
                        guidance: Guidance) -> dict:
-    # The limits follow the guidance, so a workspace instruction cannot have the last word on permissions.
-    limits = REQUEST_LIMITS if guidance.source == 'default' else f'{REQUEST_LIMITS} {INSTRUCTION_LIMIT}'
+    # The limits follow the guidance, so no instruction can have the last word on permissions.
+    layers = guidance.source.split('+')
+    closing = {(True, False): INSTRUCTION_LIMIT, (False, True): USER_INSTRUCTION_LIMIT,
+               (True, True): BOTH_INSTRUCTIONS_LIMIT}.get(('workspace' in layers, 'user' in layers))
+    limits = f'{REQUEST_LIMITS} {closing}' if closing else REQUEST_LIMITS
     reason = (
         f'{REQUEST_OPENING} {guidance.text} {limits} '
         f'Workspace: {json.dumps(str(root))}. '
@@ -674,12 +707,15 @@ def main() -> int:
     parser.add_argument('--diagnose', type=Path, metavar='WORKSPACE', help='Inspect local observation state without reading stdin or writing state')
     parser.add_argument('--include', action='append', default=None, help='Workspace-relative document glob; repeat to replace defaults unless the workspace config lists hook.include')
     parser.add_argument('--state-dir', type=Path, default=default_state_dir())
+    parser.add_argument('--instruction-file', metavar='PATH', help='Absolute path of a personal instruction added after the workspace guidance in each refinement request')
     try:
         args = parser.parse_args()
         if args.interval < 1:
             raise ValueError('interval must be positive')
         if args.include:
             pattern_list(args.include, '--include')
+        args.user_instruction = (read_user_instruction(args.instruction_file)
+                                 if args.instruction_file is not None else None)
         if args.diagnose is not None:
             report = diagnose(args.diagnose, args)
             print(json.dumps(report, ensure_ascii=False))

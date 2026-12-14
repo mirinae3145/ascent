@@ -83,7 +83,7 @@ A `SubagentStop` without a recorded start, a run whose selection changed, and an
 
 ### Request text
 
-The refinement request places guidance that a workspace can change inside a fixed frame.
+The refinement request places guidance that a workspace and a user can change inside a fixed frame.
 The script keeps the frame and the default guidance as constants near its top.
 
 The frame opens by asking for one focused pass within the existing task and permissions, with every accumulated path in scope.
@@ -104,13 +104,13 @@ Do not run a general wrap-up or create a separate refinement report merely becau
 The default points to the skill rather than restating it.
 It names the checks that passes have missed: reassessing applicable guidance, since refinement is record work, and removing readily queryable status.
 
-A workspace sets its own guidance in `.ascent.toml`.
-For example, a workspace whose users may see only a turn's last message can keep the default and ask passes to repeat the answer.
+A workspace sets its own guidance in `.ascent.toml`, which applies to everyone who works there.
+For example, a workspace that keeps drafts of text later posted elsewhere can keep the default and ask passes to drop posted bodies.
 The setting then reads as follows:
 
 ```toml
 [hook]
-instruction = "Users may see only the last message of this turn, so end this pass by restating in full the answer you gave before it, then add one line on the refinement."
+instruction = "When a record says that a draft was posted, replace the draft's body with a link to the posted text."
 preserve_default = true
 ```
 
@@ -125,6 +125,23 @@ The settings work as follows:
 - **Timing**: Editing either setting does not advance the counter, and each request uses the settings in effect at the `Stop` that returns it.
 - **Trust**: Whoever can edit `.ascent.toml` can change what passes are asked to do.
   In a shared workspace, review changes to the instruction as you would other agent guidance.
+
+A user adds personal guidance with `--instruction-file PATH` in their own registrations, without changing any workspace.
+For example, a user who reads Claude Code in focus view, which shows only a turn's last message, can register a file holding this text:
+
+```text
+Users may see only the last message of this turn, so end this pass by restating in full the answer you gave before it, then add one line on the refinement.
+```
+
+The option works as follows:
+
+- **Position**: The user instruction follows the default guidance and any workspace instruction, and cannot replace either.
+  The request labels it `User instruction from --instruction-file:`, and the closing limit names the instructions present.
+- **Validation**: The path must be absolute after expanding `~`.
+  The file must hold UTF-8 text, optionally with a byte-order mark, of at most 4,000 characters after trimming surrounding whitespace.
+  A missing, unreadable, oversized, empty, or invalid file is an option error, so events skip observation as with an invalid `--include`.
+- **Timing**: The hook reads the file at each event, so an edit takes effect at the next `Stop` without changing the registered command.
+- **Hosts**: Each host registers the hook separately, so a host can pass its own file or none.
 
 ## Selected documents and state
 
@@ -232,14 +249,14 @@ Apply the registrations as follows:
 - **Interpreter**: Use an interpreter and quoted paths appropriate to the platform; `python3` is only an example.
 - **Trust**: Codex requires native review/trust for new command definitions; registration does not grant it.
 - **Subagent events**: The two subagent registrations can be left out, at the cost of missing edits by subagents that outlive their parent's turn.
-- **Consistent options**: Change the interval and include arguments consistently on all events, then reapply the definitions and review changed commands.
+- **Consistent options**: Change the interval, include, and instruction-file arguments consistently on all events, then reapply the definitions and review changed commands.
   Without a workspace list, mismatched include arguments leave every turn uncounted; mismatched intervals are not detected.
 
 When an installation manager registers hooks, declare the events through it and follow its conventions instead of editing the host configuration directly.
 
 ## Inspect local observation state
 
-Run a manual diagnosis with the same interpreter, `--state-dir`, `--include`, and `--interval` options as the registered commands:
+Run a manual diagnosis with the same interpreter, `--state-dir`, `--include`, `--interval`, and `--instruction-file` options as the registered commands:
 
 ```bash
 python3 /absolute/ascent/skills/ascent/scripts/ascent_hook.py --diagnose /absolute/workspace
@@ -248,7 +265,7 @@ python3 /absolute/ascent/skills/ascent/scripts/ascent_hook.py --diagnose /absolu
 This mode does not read event input, create state or lock files, change counters, or request continuation.
 Its JSON reports whether the workspace marker and configuration are valid, the include and exclude patterns in effect, selected document paths, and the state location.
 It also reports the accumulated count and pending paths, session counts, and the last dispatched request.
-Its `guidance` field names the guidance a request would use, `default`, `workspace`, or `default+workspace`, without the instruction's text.
+Its `guidance` field names the layers a request would use, joined by `+` from `default`, `workspace`, and `user`, such as `default+user`, without any instruction's text.
 It includes no document contents, hashes, prompts, or transcript data.
 
 The response's `status` and `stage` fields are read as follows:
