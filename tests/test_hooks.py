@@ -1509,6 +1509,19 @@ class HooksTest(unittest.TestCase):
         many = ''.join(f'[n](n{n:04}.md)' for n in range(HOOK.MAX_LINKS + 1)).encode()
         self.assertEqual(len(HOOK.local_links('index.md', many)), HOOK.MAX_LINKS)
 
+    def test_local_links_require_complete_links_outside_code_spans(self):
+        text = '\n'.join([
+            '[log](log(v2).md) [nested](dir(a(b))/file.md#part "title")',
+            r'[escaped](one\(two\).md) [literal](part\).md)',
+            r'[reference]: ref\(1\).md',
+            '`[code](inline.md)` and ``[example](double.md) ` tick`` [real](real.md)',
+            'Missing opener](orphan.md) [no close](missing.md',
+            '[bad](<angle.md> [unbalanced](log(v2.md) [bad title](title.md "open)',
+            r'\[example](escaped-label.md) [end](end.md)',
+        ])
+        self.assertEqual(HOOK.local_links('index.md', text.encode()), [
+            'dir(a(b))/file.md', 'end.md', 'log(v2).md', 'one(two).md', 'part).md', 'real.md', 'ref(1).md'])
+
     def turn(self, options, turn, edits=None, remove=()):
         self.call('UserPromptSubmit', turn, interval=None, options=options)
         for name, text in (edits or {}).items():
@@ -1710,6 +1723,10 @@ class HooksTest(unittest.TestCase):
         # An entry written before links were kept is read again rather than trusted.
         cache.write_text(json.dumps({name: entry[:3] for name, entry in entries.items()}))
         self.call('UserPromptSubmit', 'two')
+        self.assertEqual(json.loads(cache.read_text()), entries)
+        # An old parser may have missed a link in a document that has not changed.
+        cache.write_text(json.dumps({name: [*entry[:3], []] for name, entry in entries.items()}))
+        self.call('UserPromptSubmit', 'three')
         self.assertEqual(json.loads(cache.read_text()), entries)
 
 

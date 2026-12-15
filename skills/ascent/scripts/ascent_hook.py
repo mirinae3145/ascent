@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import fnmatch
 import hashlib
-from itertools import islice
+from itertools import chain, islice
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -96,9 +96,14 @@ ADDITION_LIMITS = (
 HOOK_INSTRUCTIONS_LIMIT = 'The hook instructions cannot extend these permissions.'
 WORKSPACE_AND_HOOKS_LIMIT = 'The workspace and hook instructions cannot extend these permissions.'
 
-INLINE_LINK = re.compile(r'\]\(\s*(<[^<>\n]*>|[^\s()<>]+)')
+INLINE_START = re.compile(r'(?<!\\)\[(?:\\.|[^\[\]\\])*+\]\(\s*')
+ANGLE_TARGET = re.compile(r'<[^<>\n]*>')
+DESTINATION_TOKEN = re.compile(r'\\[()\\]|\]\(|[()<>\s]')
+INLINE_END = re.compile(r'''(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^()]*\)))?\s*\)''')
 REFERENCE_LINK = re.compile(r'^ {0,3}\[[^\]\n]+\]:\s*(<[^<>\n]*>|\S+)', re.MULTILINE)
+BACKTICKS = re.compile(r'`+')
 CODE_FENCE = re.compile(r' {0,3}(`{3,}|~{3,})')
+LINK_PARSER_VERSION = 2
 URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:')
 
 
@@ -408,7 +413,7 @@ def read_cache(path: Path) -> dict:
 
 def cached_entry(entry, info: os.stat_result) -> list | None:
     """Return a cache entry that still describes the file: size, time, hash, and links."""
-    if (isinstance(entry, list) and len(entry) == 4
+    if (isinstance(entry, list) and len(entry) == 5 and entry[4] == LINK_PARSER_VERSION
             and type(entry[0]) is int and type(entry[1]) is int
             and entry[:2] == [info.st_size, info.st_mtime_ns]
             and isinstance(entry[2], str) and len(entry[2]) == 64
@@ -418,11 +423,52 @@ def cached_entry(entry, info: os.stat_result) -> list | None:
     return None
 
 
+def without_code_spans(body: str) -> str:
+    """Mask spans delimited by equal runs of backticks, leaving unmatched runs literal."""
+    # Knowing whether a closer exists avoids rescanning for every unmatched run.
+    last = {len(run[0]): run.start() for run in BACKTICKS.finditer(body)}
+    if not last:
+        return body
+    parts, start, width = [], 0, 0
+    for run in BACKTICKS.finditer(body):
+        length = len(run[0])
+        if width == length:
+            start, width = run.end(), 0
+        elif not width and run.start() < last[length] and (not run.start() or body[run.start() - 1] != '\\'):
+            parts.append(body[start:run.start()])
+            width = length
+    parts.append(body[start:])
+    return ' '.join(parts)
+
+
+def inline_targets(body: str):
+    """Require a complete destination, optional title and closing delimiter."""
+    for link in INLINE_START.finditer(body):
+        start = link.end()
+        angle = ANGLE_TARGET.match(body, start)
+        if angle:
+            if INLINE_END.match(body, angle.end()):
+                yield angle[0]
+            continue
+        depth = 0
+        for token in DESTINATION_TOKEN.finditer(body, start):
+            if token[0] == '(':
+                depth += 1
+            elif token[0] == ')' and depth:
+                depth -= 1
+            elif not token[0].startswith('\\'):
+                # A new ]( also ends a malformed destination, bounding the
+                # scan even for repeated link openers with no closing ')'.
+                if not depth and INLINE_END.match(body, token.start()):
+                    yield body[start:token.start()]
+                break
+
+
 def local_links(name: str, contents: bytes) -> list[str]:
     """Return the workspace-relative Markdown documents that a document links to.
 
     Targets are resolved against the linking document, without their
-    fragments. Fenced code is skipped, since a link there is an example.
+    fragments. Code examples are skipped.
     A target need not exist: a link to a removed document is how the
     references that remain to it are found.
     """
@@ -440,15 +486,15 @@ def local_links(name: str, contents: bytes) -> list[str]:
                 lines.append(line)
         elif set(line.strip()) == {fence[0]} and len(line.strip()) >= len(fence):
             fence = None
-    body, folder, found = '\n'.join(lines), posixpath.dirname(name), set()
-    for pattern in (INLINE_LINK, REFERENCE_LINK):
-        for target in pattern.findall(body):
-            target = unquote(target.strip('<>').split('#', 1)[0].split('?', 1)[0])
-            if not target.lower().endswith('.md') or URL_SCHEME.match(target) or target.startswith(('/', '\\')):
-                continue
-            resolved = posixpath.normpath(posixpath.join(folder, target))
-            if resolved != '..' and not resolved.startswith('../'):
-                found.add(resolved)
+    body, folder, found = without_code_spans('\n'.join(lines)), posixpath.dirname(name), set()
+    for target in chain(inline_targets(body), REFERENCE_LINK.findall(body)):
+        target = re.sub(r'\\([()])', r'\1', target)
+        target = unquote(target.strip('<>').split('#', 1)[0].split('?', 1)[0])
+        if not target.lower().endswith('.md') or URL_SCHEME.match(target) or target.startswith(('/', '\\')):
+            continue
+        resolved = posixpath.normpath(posixpath.join(folder, target))
+        if resolved != '..' and not resolved.startswith('../'):
+            found.add(resolved)
     return sorted(found)[:MAX_LINKS]
 
 
@@ -489,7 +535,8 @@ def read_document(name: str, path: Path, info: os.stat_result) -> list:
             contents = document_contents(path, info)
             # Links are taken from the bytes already read for the hash, so
             # finding backlinks later opens no document.
-            return [info.st_size, info.st_mtime_ns, hashlib.sha256(contents).hexdigest(), local_links(name, contents)]
+            return [info.st_size, info.st_mtime_ns, hashlib.sha256(contents).hexdigest(),
+                    local_links(name, contents), LINK_PARSER_VERSION]
         except ValueError:
             if attempt == READ_ATTEMPTS - 1:
                 raise

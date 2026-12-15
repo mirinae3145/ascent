@@ -128,7 +128,9 @@ extra_budget_kib = 100
 The additions are chosen as follows:
 
 - **Links**: The hook adds selected documents whose Markdown links point directly at one of its changed or removed paths.
-  Links resolve against the linking document, without fragments, and links inside fenced code are ignored.
+  Links resolve against the linking document, without fragments.
+  Inline destinations can contain balanced or escaped parentheses.
+  The hook ignores links in code spans and fenced code blocks.
   Only one step is followed, and no document is opened to find candidates.
 - **Budget**: `extra_budget_kib` is required and bounds the bytes of unchanged documents that one request adds for the hook.
   Changed and removed paths are outside it, and each of the hooks due together spends its own budget.
