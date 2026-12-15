@@ -122,7 +122,7 @@ A hook in a [hooks file](#several-hooks) can therefore add unchanged documents t
 interval = 20
 instruction_file = "medium.txt"
 expand = "backlinks"
-extra_budget_kib = 80
+extra_budget_kib = 100
 ```
 
 The additions are chosen as follows:
@@ -132,6 +132,8 @@ The additions are chosen as follows:
   Only one step is followed, and no document is opened to find candidates.
 - **Budget**: `extra_budget_kib` is required and bounds the bytes of unchanged documents that one request adds for the hook.
   Changed and removed paths are outside it, and each of the hooks due together spends its own budget.
+  The example's 100 KiB only illustrates the setting.
+  Choose a value by how much a pass should read, and raise it when candidates keep waiting.
 - **Waiting**: A candidate that does not fit waits for the hook's next request and comes first there, if it still links to its source.
   A source that has not changed again returns with it as evidence, within the same budget.
   A candidate larger than the whole budget is left out and reported by `--diagnose`.
