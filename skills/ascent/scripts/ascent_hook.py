@@ -740,12 +740,13 @@ def diagnose(workspace: Path, args) -> dict:
         # Schedules that the next event would create are reported without being saved.
         activate_hooks(data, hooks, time.time())
         schedules = {}
+        carried = {p for session in data['sessions'].values() for p in session.get('carried', [])}
         for hook in hooks:
             since = data['hooks'][hook.name]['since']
             schedules[hook.name] = {
                 'interval': hook.interval, 'instruction': hook.instruction is not None, 'since': since,
                 'next_boundary': (since // hook.interval + 1) * hook.interval,
-                'pending_paths': sorted(p for p, turn in data['changes'].items() if turn > since),
+                'pending_paths': sorted(carried | {p for p, turn in data['changes'].items() if turn > since}),
                 'expand': hook.expand,
             }
             if hook.expand != 'none':
@@ -797,11 +798,11 @@ def activate_hooks(data: dict, hooks: list[Hook], now: float) -> None:
     """
     upgraded = data.pop('upgraded', False)
     schedules = data['hooks']
+    for name in [name for name, schedule in schedules.items() if schedule['seen'] < now - 30 * 86400]:
+        del schedules[name]
     for hook in hooks:
         start = 0 if upgraded else data['turns'] // hook.interval * hook.interval
         schedules.setdefault(hook.name, {'since': start})['seen'] = now
-    for name in [name for name, schedule in schedules.items() if schedule['seen'] < now - 30 * 86400]:
-        del schedules[name]
 
 
 def count_turn(data: dict, paths: set[str]) -> None:
@@ -907,8 +908,7 @@ def collect_due(data: dict, hooks: list[Hook], entries: dict, selection: Selecti
                 del schedule[key]
         listed[hook.name] = lists
         schedule['since'] = turns
-    # Keep what some hook has yet to list. That includes paths a subagent
-    # handed over, which carry the next count until their turn is counted.
+    # Keep what some hook has yet to list.
     oldest = min(schedule['since'] for schedule in data['hooks'].values())
     data['changes'] = {p: turn for p, turn in data['changes'].items() if turn > oldest}
     return listed
@@ -946,11 +946,9 @@ def observe_subagent(kind: str, data: dict, sid: str, agent_id: str,
         # The parent's open turn counts these paths at its Stop, so a subagent
         # that finishes within the turn is not counted twice, and edits made
         # before that turn's baseline are not lost.
+        # Keep the handover separate from counted changes to the same paths.
+        # Another session may dispatch those or advance the count first.
         session['carried'] = sorted(set(session.get('carried', [])) | changed)
-        # Paths join the workspace set now, under the next count, so they
-        # survive a parent turn that never reaches Stop; only the count
-        # waits for the parent's turn.
-        data['changes'].update(dict.fromkeys(changed, data['turns'] + 1))
     else:
         # The parent's turn has ended, so the subagent's work counts as one
         # changed turn; the next observed Stop dispatches any due request.

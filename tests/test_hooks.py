@@ -1157,7 +1157,37 @@ class HooksTest(unittest.TestCase):
         self.call('SubagentStart', agent_id='a1')
         self.change('child.md')
         self.call('SubagentStop', agent_id='a1')
-        self.assertEqual((self.count(), self.pending()), (0, ['child.md']))
+        report = self.diagnose()[1]
+        self.assertEqual((report['changed_turns'], report['pending_paths']), (0, ['child.md']))
+
+    def test_same_path_handover_preserves_a_counted_change_until_dispatch(self):
+        self.call('SubagentStart', session='background', agent_id='one', interval=1)
+        self.change('file.md', 'first')
+        self.call('SubagentStop', session='background', agent_id='one', interval=1)
+        self.call('UserPromptSubmit', session='parent', interval=1)
+        self.call('SubagentStart', session='parent', agent_id='two', interval=1)
+        self.change('file.md', 'second')
+        self.call('SubagentStop', session='parent', agent_id='two', interval=1)
+        self.call('UserPromptSubmit', session='idle', interval=1)
+        output = self.call('Stop', session='idle', interval=1)
+        self.assertIsNotNone(output)
+        self.assertIn('Changed: ["file.md"]', output['reason'])
+        self.assertEqual(self.diagnose(['--interval', '1'])[1]['pending_paths'], ['file.md'])
+        output = self.call('Stop', session='parent', interval=1)
+        self.assertIn('Changed: ["file.md"]', output['reason'])
+        self.assertEqual(self.state()['turns'], 2)
+        self.assertEqual(self.diagnose(['--interval', '1'])[1]['pending_paths'], [])
+
+    def test_unrelated_count_does_not_dispatch_an_open_turn_handover(self):
+        self.call('UserPromptSubmit', interval=1)
+        self.call('SubagentStart', agent_id='child', interval=1)
+        self.change('child.md')
+        self.call('SubagentStop', agent_id='child', interval=1)
+        self.call('UserPromptSubmit', session='other', interval=1)
+        self.change('other.md')
+        output = self.call('Stop', session='other', interval=1)
+        self.assertIn('Changed: ["other.md"]', output['reason'])
+        self.assertEqual(self.diagnose(['--interval', '1'])[1]['pending_paths'], ['child.md'])
 
     def hooks_file(self, text, **instructions):
         folder = self.base / 'config'
@@ -1292,6 +1322,23 @@ class HooksTest(unittest.TestCase):
         path.write_text(json.dumps(data))
         self.turns((), ['b'], interval=9)
         self.assertEqual(list(self.state()['hooks']), ['--interval'])
+
+    def test_idle_workspace_expires_schedule_before_reactivating_same_hook(self):
+        self.budgeted_records()
+        options = self.hooks_file(self.BACKLINKS)
+        self.turn(options, 'one', {'docs/log.md': 'second'})
+        self.call('SubagentStart', agent_id='child', interval=None, options=options)
+        self.change('late.md')
+        self.call('SubagentStop', agent_id='child', interval=None, options=options)
+        path = next(self.state_dir.glob('*/state.json'))
+        data = self.state()
+        self.assertTrue(data['hooks']['only']['deferred'])
+        data['hooks']['only']['seen'] -= 31 * 86400
+        path.write_text(json.dumps(data))
+        schedule = self.diagnose(options)[1]['hooks']['only']
+        self.assertEqual((schedule['since'], schedule['next_boundary'], schedule['deferred']), (2, 3, []))
+        self.assertIsNone(self.turn(options, 'reopen'))
+        self.assertNotIn('deferred', self.state()['hooks']['only'])
 
     def test_version_1_state_is_carried_into_the_shared_count(self):
         self.call('UserPromptSubmit')
