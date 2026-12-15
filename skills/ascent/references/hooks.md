@@ -7,7 +7,7 @@ It accepts the command-hook contracts of [Codex](https://learn.chatgpt.com/docs/
 ## Behavior and scope
 
 The hook reads paired events, recognizes only marked workspaces, and counts turns and subagent runs that changed selected documents.
-It requests refinement at a set interval and never edits documents itself.
+It requests refinement at set intervals and never edits documents itself.
 
 ### Events and failures
 
@@ -48,9 +48,11 @@ Each turn is observed as follows:
 1. On `UserPromptSubmit`, snapshot selected Markdown documents.
 1. On `Stop`, compare hashes, including added and removed files, and count one changed turn.
    Repeated events for the same turn are deduplicated; `stop_hook_active` skips the refinement continuation.
-1. When the count reaches `--interval N` (default `5`), return one focused refinement request for the accumulated paths and reset the count.
+1. When the count passes a multiple of `--interval N` (default `5`), return one focused refinement request for the paths changed since the last request.
+   The count is never reset, so requests fall due at fixed multiples of the interval.
+   A request that had to wait for a `Stop`, as [subagent runs](#subagent-runs) can cause, leaves the next boundary where it was.
 
-A workspace's counter and pending paths are shared across sessions under an OS file lock.
+A workspace's count and changed paths are shared across sessions under an OS file lock.
 The request treats every accumulated path as in scope, whichever session changed it, because refinement serves the workspace's records.
 It lists removed documents separately, so that only the links and summaries still referring to them are checked.
 Paths that are no longer selected are omitted.
@@ -60,6 +62,53 @@ No separate model is invoked, and the script never edits project documents.
 The continuation preserves the original task's scope and permissions and does not require a wrap-up or a separate refinement report.
 
 The request's wording, and how a workspace changes it, are described in [request text](#request-text).
+A user can schedule requests at several intervals, each with its own instruction, as [several hooks](#several-hooks) describes.
+
+### Several hooks
+
+A user can define several hooks to ask for different kinds of refinement at different rates.
+For example, a frequent hook can check each changed record, and a rarer one can compare records with their summaries.
+`--hooks-file PATH` names a TOML file that defines them:
+
+```toml
+[hooks.small]
+interval = 5
+instruction_file = "small.txt"
+
+[hooks.large]
+interval = 20
+instruction_file = "large.txt"
+```
+
+The hooks are scheduled as follows:
+
+- **Shared count**: Every hook uses the workspace's one count of changed turns and is due at the multiples of its own interval.
+  The example's hooks are due together at 20, 40, and so on.
+- **One request**: Hooks due at the same `Stop` share one request, which lists each document once with the hooks that selected it.
+  Each hook's instruction applies only to the documents that list that hook.
+- **Paths**: A hook lists the paths changed since its own last request.
+  A path that a frequent hook already listed therefore still reaches a rarer one.
+- **New hooks**: A new hook starts at the last multiple of its interval, so its first request comes at the next one.
+  It lists the earlier changes of that cycle only as far as other hooks still hold them.
+- **Edited intervals**: After an edit, a hook is due when a multiple of its new interval has passed since its last request.
+
+The file is read as follows:
+
+- **Path**: After expanding `~`, the option's path must be absolute and resolve to a regular file of UTF-8 TOML, at most 64 KiB.
+- **Names**: A table's name identifies its hook's schedule in saved state, so a renamed hook starts as a new one.
+  A name has up to 32 letters, digits, hyphens, and underscores, and starts with a letter or digit.
+- **Settings**: `interval` is a positive integer.
+  `instruction_file` is optional and names a file under the rules of [`--instruction-file`](#request-text).
+  A relative path resolves against the folder of the hooks file as the option names it.
+  A file defines 1 to 16 hooks, and any other table or setting is an error.
+- **Sole source**: `--interval` and `--instruction-file` define a single hook and cannot be combined with `--hooks-file`.
+  A registration that combines them skips every event.
+- **Failures**: A missing or invalid hooks file, or an invalid instruction file of any hook, skips observation for that event.
+  Saved state stays unchanged.
+  Like the instruction file, the hooks file is read at each event and only for a marked workspace.
+- **Other registrations**: Registrations that name other hooks for the same workspace, such as another host's, share the count.
+  Give a name the same settings in every file that uses it.
+  A hook that no event has named for 30 days loses its schedule.
 
 ### Subagent runs
 
@@ -73,7 +122,7 @@ Each subagent run is observed as follows:
 1. On `SubagentStop`, compare with that snapshot and add the changed paths to the pending set.
    If the parent's turn is still open, its `Stop` counts the run once together with that turn.
    Otherwise the run counts as one changed turn.
-1. When a run brings the count to the interval, the request waits for the next `Stop` of an observed turn in the workspace.
+1. When a run brings the count to a hook's boundary, the request waits for the next `Stop` of an observed turn in the workspace.
    That `Stop` returns it even if its turn changed nothing.
    A block decision on `SubagentStop` would keep the subagent running instead of reaching the parent.
 
@@ -148,6 +197,11 @@ The option works as follows:
   Keep it where only its user can write.
 - **Hosts**: Each host registers the hook separately, so a host can pass its own file or none.
 
+A request from [several hooks](#several-hooks) names the hooks in the frame's opening and data.
+After the workspace's guidance, it labels the instructions `User hooks from --hooks-file:` and gives each due hook's instruction under its name.
+Its data is one `Documents` object that maps each path to the hooks that list it, each with the reason `changed` or `removed`.
+The closing limit names the hook instructions in place of the user instruction.
+
 ## Selected documents and state
 
 The hook observes a bounded set of documents and stores observation state outside the workspace.
@@ -219,7 +273,7 @@ Use `--diagnose` for a full read that leaves the cache untouched.
 
 ### Saved state
 
-The hook retains paths, file sizes, modification times, SHA-256 hashes, counters, turn, session and subagent identifiers, and request metadata.
+The hook retains paths, file sizes, modification times, SHA-256 hashes, the count, hook names and schedules, turn, session and subagent identifiers, and request metadata.
 There is no transcript collection, network call, or stored document content.
 State is stored and limited as follows:
 
@@ -230,7 +284,10 @@ State is stored and limited as follows:
 - **Hash cache**: A separate `hashes-v1.json` beside the worktree's `state.json` holds one snapshot for reuse across sessions.
   Missing or invalid cache entries cause fresh reads.
   The cache is independent of the baselines used to compare each turn or subagent run.
-- **Pruning**: Session and subagent snapshots older than 30 days and excess inactive entries are pruned; the workspace counter and pending set persist.
+- **Pruning**: Session and subagent snapshots older than 30 days and excess inactive entries are pruned, as are the schedules of hooks unnamed for 30 days.
+  The workspace count persists, and a changed path persists until every remaining hook has listed it.
+- **Earlier versions**: State from a version that reset its counter at each request is carried into the shared count at the next saved event.
+  Such a version cannot read the new state and skips its events, so remove the workspace's state folder before going back to one.
 - **Size limits**: The observer refuses oversized snapshots (2 MiB per file, 16 MiB total, 2,000 selected files) rather than comparing a partial snapshot.
 
 ## Registration
@@ -254,14 +311,14 @@ Apply the registrations as follows:
 - **Interpreter**: Use an interpreter and quoted paths appropriate to the platform; `python3` is only an example.
 - **Trust**: Codex requires native review/trust for new command definitions; registration does not grant it.
 - **Subagent events**: The two subagent registrations can be left out, at the cost of missing edits by subagents that outlive their parent's turn.
-- **Consistent options**: Change the interval, include, and instruction-file arguments consistently on all events, then reapply the definitions and review changed commands.
+- **Consistent options**: Change the interval, include, instruction-file, and hooks-file arguments consistently on all events, then reapply the definitions and review changed commands.
   Without a workspace list, mismatched include arguments leave every turn uncounted; mismatched intervals are not detected.
 
 When an installation manager registers hooks, declare the events through it and follow its conventions instead of editing the host configuration directly.
 
 ## Inspect local observation state
 
-Run a manual diagnosis with the same interpreter, `--state-dir`, `--include`, `--interval`, and `--instruction-file` options as the registered commands:
+Run a manual diagnosis with the same interpreter, `--state-dir`, `--include`, `--interval`, `--instruction-file`, and `--hooks-file` options as the registered commands:
 
 ```bash
 python3 /absolute/ascent/skills/ascent/scripts/ascent_hook.py --diagnose /absolute/workspace
@@ -269,9 +326,15 @@ python3 /absolute/ascent/skills/ascent/scripts/ascent_hook.py --diagnose /absolu
 
 This mode does not read event input, create state or lock files, change counters, or request continuation.
 Its JSON reports whether the workspace marker and configuration are valid, the include and exclude patterns in effect, selected document paths, and the state location.
-It also reports the accumulated count and pending paths, session counts, and the last dispatched request.
+It also reports the shared count and pending paths, session counts, and the last dispatched request with what each hook listed.
 Its `guidance` field names the layers a request would use, joined by `+` from `default`, `workspace`, and `user`, such as `default+user`, without any instruction's text.
 It includes no document contents, hashes, prompts, or transcript data.
+
+Its `hooks` field gives each hook's interval, whether it has an instruction, and its pending paths.
+There, `since` is the count at the hook's last request, or the boundary a new hook started from.
+`next_boundary` is the count at which the hook is next due.
+The single hook of a registration without a hooks file is reported as `--interval`.
+With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
 
 The response's `status` and `stage` fields are read as follows:
 
@@ -280,6 +343,7 @@ The response's `status` and `stage` fields are read as follows:
 - **Invalid marker or configuration**: An invalid marker type reports `status: "error"` with `stage: "marker"`.
   Invalid or unreadable contents report `stage: "config"` and include the resolved workspace path.
 - **Invalid instruction file**: A file named by `--instruction-file` that cannot be used reports `stage: "instruction-file"`.
+- **Invalid hooks file**: A file named by `--hooks-file`, or an instruction file it names, that cannot be used reports `stage: "hooks-file"`.
 - **Inspection failures**: Inspection failures return `status: "error"`, the failing stage and exception type, and exit status 1.
   Ordinary event handling retains its fail-open behavior.
 - **Invalid options**: Invalid diagnostic arguments use the same error response with `stage: "options"`, including argument-parsing failures.
