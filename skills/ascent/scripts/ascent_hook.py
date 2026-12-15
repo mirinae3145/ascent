@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import fnmatch
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -842,22 +843,23 @@ def add_backlinks(hook: Hook, schedule: dict, changed: list[str], removed: list[
             for source in evidence:
                 context_for.setdefault(source, set()).add(candidate)
 
+    candidates = eligible - sources
     waiting = {}
     for candidate, source in schedule.get('deferred', []):
         # Either document can have changed or left the selection since.
-        if candidate in eligible and source in entries[candidate][3] and selected(source):
+        if candidate in candidates and source in entries[candidate][3] and selected(source):
             waiting.setdefault(candidate, set()).add(source)
-    for candidate in sorted(waiting):
-        offer(candidate, waiting[candidate],
-              sorted(source for source in waiting[candidate] if source in eligible and source not in sources))
-    for candidate in sorted(eligible - set(changed)):
+    # Insertion order keeps older candidates ahead of newly deferred ones.
+    for candidate, targets in waiting.items():
+        offer(candidate, targets, sorted((targets & eligible) - sources))
+    for candidate in sorted(candidates):
         targets = sources.intersection(entries[candidate][3])
         if targets and candidate in deferred:
             deferred[candidate] |= targets
         elif targets:
             offer(candidate, targets)
-    pairs = sorted([candidate, source] for candidate, targets in deferred.items() for source in targets)
-    schedule.update(deferred=pairs[:MAX_DEFERRED], oversized=sorted(oversized - set(links_to)))
+    pairs = ([candidate, source] for candidate, targets in deferred.items() for source in sorted(targets))
+    schedule.update(deferred=list(islice(pairs, MAX_DEFERRED)), oversized=sorted(oversized - set(links_to)))
     return {'links_to': {name: sorted(targets) for name, targets in sorted(links_to.items())},
             'context_for': {name: sorted(users) for name, users in sorted(context_for.items())},
             'extra_bytes': hook.budget - remaining}

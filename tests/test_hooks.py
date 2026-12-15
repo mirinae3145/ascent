@@ -1542,7 +1542,7 @@ class HooksTest(unittest.TestCase):
                 self.assertFalse(self.state_dir.exists())
 
     def budgeted_records(self, log='first'):
-        link = '[log](log.md)\n'
+        link = '[log](log.md) '
         self.change('docs/a.md', link.ljust(600, 'a'))
         self.change('docs/b.md', link.ljust(600, 'b'))
         self.change('docs/huge.md', link.ljust(2000, 'h'))
@@ -1573,6 +1573,24 @@ class HooksTest(unittest.TestCase):
         schedule = self.state()['hooks']['only']
         self.assertNotIn('deferred', schedule)
         self.assertNotIn('oversized', schedule)
+
+    def test_waiting_document_that_changed_is_only_listed_as_changed(self):
+        self.budgeted_records()
+        options = self.hooks_file(self.BACKLINKS)
+        self.turn(options, 'one', {'docs/log.md': 'second'})
+        output = self.turn(options, 'two', {'docs/b.md': 'Updated [log](log.md)'})
+        self.assertEqual(self.documents(output), {'docs/b.md': {'only': ['changed']}})
+        self.assertNotIn(HOOK.ADDITION_LIMITS, output['reason'])
+        self.assertEqual(self.state()['last_request']['hooks']['only']['extra_bytes'], 0)
+        self.assertNotIn('deferred', self.state()['hooks']['only'])
+
+    def test_waiting_documents_keep_priority_over_newly_deferred_ones(self):
+        self.budgeted_records()
+        self.change('docs/c.md', '[log](log.md) '.ljust(600, 'c'))
+        options = self.hooks_file(self.BACKLINKS)
+        for turn, expected in enumerate('abcabc'):
+            output = self.turn(options, str(turn), {'docs/log.md': str(turn)})
+            self.assertEqual(set(self.documents(output)), {'docs/log.md', f'docs/{expected}.md'})
 
     def test_waiting_addition_gets_a_request_without_a_changed_document(self):
         self.budgeted_records()
