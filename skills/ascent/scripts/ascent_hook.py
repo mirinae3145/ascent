@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import fnmatch
 import hashlib
-from itertools import chain, islice
+from itertools import chain
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -28,6 +28,7 @@ SKIP_FILES = {'AGENTS.md', 'CLAUDE.md'}
 MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 16 * 1024 * 1024
 MAX_FILES = 2000
+MAX_STATE_BYTES = 8 * 1024 * 1024
 READ_WORKERS = 8
 READ_ATTEMPTS = 3
 WORKSPACE_FILE = '.ascent.toml'
@@ -646,7 +647,7 @@ def read_state(path: Path, root: Path) -> dict:
     if not path.exists():
         return {'version': 2, 'workspace': str(root), 'turns': 0, 'changes': {}, 'hooks': {},
                 'sessions': {}, 'agents': {}}
-    if path.stat().st_size > 8 * 1024 * 1024:
+    if path.stat().st_size > MAX_STATE_BYTES:
         raise ValueError('workspace state exceeds limits')
     data = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(data, dict) or data.get('version') not in (1, 2) or data.get('workspace') != str(root):
@@ -691,7 +692,7 @@ def read_state(path: Path, root: Path) -> dict:
     return data
 
 
-def write_json(path: Path, data: dict):
+def write_json(path: Path, data: dict, limit: int | None = None):
     # Replacement while holding the workspace lock prevents partial state and
     # lost counter increments from concurrent agent sessions.
     fd, temporary = tempfile.mkstemp(prefix='.state-', dir=path.parent)
@@ -699,6 +700,9 @@ def write_json(path: Path, data: dict):
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(data, stream, ensure_ascii=False, sort_keys=True)
             stream.write('\n')
+        # Never replace a readable state with one the next event will refuse.
+        if limit is not None and os.path.getsize(temporary) > limit:
+            raise ValueError('workspace state exceeds limits')
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -859,7 +863,7 @@ def count_turn(data: dict, paths: set[str]) -> None:
 
 
 def add_backlinks(hook: Hook, schedule: dict, changed: list[str], removed: list[str], entries: dict,
-                  eligible: set[str], selected) -> dict:
+                  eligible: set[str], selected, metadata_budget: int) -> dict:
     """Add unchanged documents that link directly to a hook's changed or removed paths.
 
     A link only identifies a candidate; the pass decides whether its text
@@ -873,21 +877,43 @@ def add_backlinks(hook: Hook, schedule: dict, changed: list[str], removed: list[
     listed = set(changed)
     sources = listed | set(removed)
     remaining = hook.budget
-    links_to, context_for, deferred, oversized = {}, {}, {}, set()
+    links_to, context_for, deferred, oversized = {}, {}, [], set()
+    groups = {}
+    expanded_size = 0
+    available = metadata_budget - 2  # outer list brackets
+
+    def size(value) -> int:
+        return len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
 
     def offer(candidate: str, targets: set[str], evidence=()) -> None:
-        nonlocal remaining
+        nonlocal remaining, expanded_size, available
         extra = {name for name in (candidate, *evidence) if name not in listed}
         cost = sum(entries[name][0] for name in extra)
+        # Many documents can link to the same hundreds of sources. Reserve
+        # space for each distinct target list once, even across a dense graph.
+        key = tuple(sorted(targets))
+        group = groups.get(key)
+        name_size = size(candidate)
+        metadata = name_size + 2  # include the separator between names
+        if group is None:
+            group = {'documents': [], 'links_to': list(key)}
+            metadata += size(group) + 2
         if cost > hook.budget:
             # Waiting would not help: it cannot fit even in an unused budget.
             oversized.add(candidate)
-        elif cost > remaining:
-            deferred.setdefault(candidate, set()).update(targets)
+        elif cost > remaining or metadata > available:
+            for target in key:
+                if len(deferred) == MAX_DEFERRED:
+                    break
+                deferred.append([candidate, target])
         else:
             remaining -= cost
+            available -= metadata
+            expanded_size += name_size + size(key) + 4
+            groups[key] = group
+            group['documents'].append(candidate)
             listed.update(extra)
-            links_to.setdefault(candidate, set()).update(targets)
+            links_to[candidate] = group['links_to']
             for source in evidence:
                 context_for.setdefault(source, set()).add(candidate)
 
@@ -899,18 +925,22 @@ def add_backlinks(hook: Hook, schedule: dict, changed: list[str], removed: list[
             waiting.setdefault(candidate, set()).add(source)
     # Insertion order keeps older candidates ahead of newly deferred ones.
     for candidate, targets in waiting.items():
+        targets.update(sources.intersection(entries[candidate][3]))
         offer(candidate, targets, sorted((targets & eligible) - sources))
-    for candidate in sorted(candidates):
+    # A waiting document too large with its old evidence can still fit
+    # on its own if it also links to a new change.
+    for candidate in sorted((candidates - waiting.keys()) | oversized):
         targets = sources.intersection(entries[candidate][3])
-        if targets and candidate in deferred:
-            deferred[candidate] |= targets
-        elif targets:
+        if targets:
             offer(candidate, targets)
-    pairs = ([candidate, source] for candidate, targets in deferred.items() for source in sorted(targets))
-    schedule.update(deferred=list(islice(pairs, MAX_DEFERRED)), oversized=sorted(oversized - set(links_to)))
-    return {'links_to': {name: sorted(targets) for name, targets in sorted(links_to.items())},
-            'context_for': {name: sorted(users) for name, users in sorted(context_for.items())},
-            'extra_bytes': hook.budget - remaining}
+    schedule.update(deferred=deferred, oversized=sorted(oversized - set(links_to)))
+    result = {'context_for': {name: sorted(users) for name, users in sorted(context_for.items())},
+              'extra_bytes': hook.budget - remaining}
+    if expanded_size > metadata_budget:
+        result['link_groups'] = list(groups.values())
+    else:
+        result['links_to'] = links_to
+    return result
 
 
 def collect_due(data: dict, hooks: list[Hook], entries: dict, selection: Selection,
@@ -937,6 +967,9 @@ def collect_due(data: dict, hooks: list[Hook], entries: dict, selection: Selecti
 
     # The workspace bounds what any hook may add to the changed documents.
     eligible = {name for name in entries if additions is None or matches(tuple(name.split('/')), additions)}
+    # Share half the state limit among expanding hooks. Leave the rest for
+    # snapshots, schedules, pending paths and the other request fields.
+    expanding = sum(hook.expand == 'backlinks' for hook in due)
     listed = {}
     for hook in due:
         schedule = data['hooks'][hook.name]
@@ -947,7 +980,8 @@ def collect_due(data: dict, hooks: list[Hook], entries: dict, selection: Selecti
                  'removed': [p for p in recent if p not in entries and removed(p)]}
         if hook.expand == 'backlinks':
             lists.update(add_backlinks(hook, schedule, lists['changed'], lists['removed'], entries, eligible,
-                                       lambda name: name in entries or removed(name)))
+                                       lambda name: name in entries or removed(name),
+                                       MAX_STATE_BYTES // 2 // expanding))
         else:
             schedule.update(deferred=[], oversized=[])
         for key in ('deferred', 'oversized'):
@@ -1060,7 +1094,7 @@ def handle(event: dict, args) -> dict | None:
         activate_hooks(data, hooks, now)
 
         def save_observation():
-            write_json(path, data)
+            write_json(path, data, MAX_STATE_BYTES)
             if entries != previous:
                 try:
                     write_json(cache_path, entries)
@@ -1116,6 +1150,9 @@ def handle(event: dict, args) -> dict | None:
             if listed is not None:
                 documents = {}
                 for name, lists in listed.items():
+                    for group in lists.get('link_groups', []):
+                        for document in group['documents']:
+                            documents.setdefault(document, {}).setdefault(name, []).append({'links_to': group['links_to']})
                     for reason in ('changed', 'removed'):
                         for document in lists[reason]:
                             documents.setdefault(document, {}).setdefault(name, []).append(reason)
@@ -1132,7 +1169,8 @@ def handle(event: dict, args) -> dict | None:
                 elif documents:
                     # Hooks with nothing to list were due as well, but they add no instruction.
                     included = [hook for hook in hooks
-                                if any(listed.get(hook.name, {}).get(key) for key in ('changed', 'removed', 'links_to'))]
+                                if any(listed.get(hook.name, {}).get(key)
+                                       for key in ('changed', 'removed', 'links_to', 'link_groups'))]
                     output = hooks_request(root, documents, included, path, settings.guidance)
         save_observation()
         return output

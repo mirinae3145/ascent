@@ -136,7 +136,8 @@ The additions are chosen as follows:
   Changed and removed paths are outside it, and each of the hooks due together spends its own budget.
   The example's 100 KiB only illustrates the setting.
   Choose a value by how much a pass should read, and raise it when candidates keep waiting.
-- **Waiting**: A candidate that does not fit waits for the hook's next request and comes first there, if it still links to its source.
+- **Waiting**: Candidates that do not fit wait in order, ahead of new candidates at the next request.
+  A waiting candidate must still be unchanged, eligible and linked to its source.
   A source that has not changed again returns with it as evidence, within the same budget.
   A candidate larger than the whole budget is left out and reported by `--diagnose`.
 - **Workspace limit**: `hook.unchanged_include` in `.ascent.toml` narrows which selected documents any hook may add.
@@ -334,6 +335,10 @@ State is stored and limited as follows:
   Such a version cannot read the new state and skips its events, so remove the workspace's state folder before going back to one.
 - **Size limits**: The observer refuses oversized snapshots (2 MiB per file, 16 MiB total, 2,000 selected files) rather than comparing a partial snapshot.
   It keeps at most 512 link targets for a document and 1,000 waiting pairs for a hook, and drops the rest.
+- **Request metadata**: Hooks adding backlinks in the same request share 4 MiB equally for their saved backlink lists.
+  Documents with identical targets can share a list.
+  Candidates that exceed the remaining space join the same waiting queue as those that exceed the document budget.
+  If the whole state would exceed 8 MiB, the event is skipped and the previous state stays intact.
 
 ## Registration
 
@@ -385,6 +390,8 @@ Its `hooks` field describes each hook, and the single hook of a registration wit
 - **Additions**: `expand`, and for a hook that adds [unchanged documents](#unchanged-documents) its budget, `deferred`, and `oversized`.
   `deferred` holds the waiting pairs of candidate and source, and `oversized` the candidates left out.
   The last request gives each such hook's `links_to`, `context_for`, and the `extra_bytes` charged to its budget.
+  When individual lists would exceed the [metadata limit](#saved-state), `link_groups` replaces the hook's `links_to` map.
+  Each group's `documents` share its `links_to` list.
 
 The response's `status` and `stage` fields are read as follows:
 

@@ -1562,6 +1562,52 @@ class HooksTest(unittest.TestCase):
             'links_to': {'README.md': ['docs/log.md'], 'docs/index.md': ['docs/log.md']}})
         self.assertEqual(request['hooks']['small'], {'changed': ['plain.md'], 'removed': []})
 
+    def test_dense_backlinks_leave_state_readable_for_diagnosis_and_later_turns(self):
+        options = self.hooks_file(''.join(
+            f'[hooks.h{i}]\ninterval = 1\nexpand = "backlinks"\nextra_budget_kib = 4096\n'
+            for i in range(4)))
+        sources = [f'log-{i:04}.md' for i in range(400)]
+        links = ''.join(f'[x]({name})' for name in sources)
+        for i in range(400):
+            self.change(f'index-{i:04}.md', links)
+        output = self.turn(options, 'dense', dict.fromkeys(sources, 'changed'))
+        self.assertIn('Full lists are in last_request', output['reason'])
+        self.assertLessEqual(next(self.state_dir.glob('*/state.json')).stat().st_size, 8 * 1024 * 1024)
+        result, report = self.diagnose(options)
+        self.assertEqual(result.returncode, 0, report.get('stage'))
+        self.assertEqual(len(report['last_request']['paths']), 800)
+        self.assertEqual(len(report['last_request']['hooks']), 4)
+        for listing in report['last_request']['hooks'].values():
+            self.assertEqual(listing['changed'], sources)
+            self.assertEqual(listing['extra_bytes'], 400 * len(links))
+            self.assertEqual(listing['link_groups'], [
+                {'documents': [f'index-{i:04}.md' for i in range(400)], 'links_to': sources}])
+        self.assertIsNotNone(self.turn(options, 'later', {'another.md': 'later'}))
+        self.assertEqual(self.state()['turns'], 2)
+
+    def test_distinct_backlinks_wait_when_saved_metadata_budget_runs_out(self):
+        hook = HOOK.Hook('only', 1, expand='backlinks', budget=1024)
+        entries = {'a.md': [20, 0, '', ['one.md']], 'b.md': [20, 0, '', ['two.md']]}
+        schedule = {}
+        listed = HOOK.add_backlinks(hook, schedule, ['one.md', 'two.md'], [], entries,
+                                    set(entries), lambda name: True, metadata_budget=90)
+        self.assertEqual(listed['links_to'], {'a.md': ['one.md']})
+        self.assertEqual(listed['extra_bytes'], 20)
+        self.assertEqual(schedule['deferred'], [['b.md', 'two.md']])
+
+    def test_oversized_state_does_not_replace_the_previous_observation(self):
+        self.call('UserPromptSubmit')
+        path = next(self.state_dir.glob('*/state.json'))
+        previous = path.read_bytes()
+        with patch.object(HOOK, 'MAX_STATE_BYTES', len(previous)):
+            args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=1)
+            self.change('new.md')
+            event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+            with self.assertRaisesRegex(ValueError, 'workspace state exceeds limits'):
+                HOOK.handle(event, args)
+        self.assertEqual(path.read_bytes(), previous)
+        self.assertIsNotNone(self.call('Stop', interval=1))
+
     def test_backlinks_reach_references_to_a_removed_document(self):
         self.linked_records()
         output = self.turn(self.hooks_file(self.BACKLINKS), 'one', remove=['docs/log.md'])
