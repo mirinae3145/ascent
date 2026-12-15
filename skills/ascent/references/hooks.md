@@ -139,7 +139,8 @@ The additions are chosen as follows:
 - **Waiting**: Candidates that do not fit wait in order, ahead of new candidates at the next request.
   A waiting candidate must still be unchanged, eligible and linked to its source.
   A source that has not changed again returns with it as evidence, within the same budget.
-  A candidate larger than the whole budget is left out and reported by `--diagnose`.
+  If several sources together exceed a full budget, the hook can check their links in separate requests.
+  If a candidate alone or with one source exceeds the full budget, the hook skips that addition and reports the candidate in `oversized`.
 - **Workspace limit**: `hook.unchanged_include` in `.ascent.toml` narrows which selected documents any hook may add.
   It takes the patterns of [selected documents](#selected-documents).
   Omitting it leaves every selected document eligible, and an empty list turns additions off.
@@ -148,7 +149,8 @@ The additions are chosen as follows:
 
 The request gives each addition's reason in place of `changed`.
 `links_to` names the changed or removed documents that an added document links to, and the pass checks only what it says about them.
-`context_for` marks a returned source as evidence for the documents it names, and the hook gives no reason to edit it.
+`context_for` marks a returned source as evidence for the documents it names, without authorizing edits to it.
+If that hook also lists `links_to` for the same document, check only the claims about those targets.
 A link only names a candidate, so the pass decides whether the document's text depends on the change.
 
 ### Subagent runs
@@ -394,7 +396,9 @@ Its `hooks` field describes each hook, and the single hook of a registration wit
 - **Paths and instruction**: `pending_paths`, and whether the hook has an `instruction`.
   With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
 - **Additions**: `expand`, and for a hook that adds [unchanged documents](#unchanged-documents) its budget, `deferred`, and `oversized`.
-  `deferred` holds the waiting pairs of candidate and source, and `oversized` the candidates left out.
+  `deferred` holds the waiting pairs of candidate and source.
+  `oversized` names candidates skipped for at least one source, even if another link fit.
+
   The last request gives each such hook's `links_to`, `context_for`, and the `extra_bytes` charged to its budget.
   When individual lists would exceed the [metadata limit](#saved-state), `link_groups` replaces the hook's `links_to` map.
   Each group's `documents` share its `links_to` list.

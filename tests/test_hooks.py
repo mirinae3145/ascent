@@ -1367,6 +1367,36 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(report['hooks']['only']['next_boundary'], 3)
         self.assertEqual(self.state()['last_request'], first)
 
+    def test_waiting_links_can_fit_in_separate_requests(self):
+        options = self.hooks_file(self.BACKLINKS)
+        self.change('a.md', '[x](x.md)'.ljust(700))
+        self.change('b.md', '[x](x.md) [y](y.md)'.ljust(400))
+        self.turn(options, 'first', {'x.md': 'x' * 500, 'y.md': 'y' * 500})
+        self.assertEqual(self.state()['hooks']['only']['deferred'], [['b.md', 'x.md'], ['b.md', 'y.md']])
+        for source in ('x.md', 'y.md'):
+            output = self.turn(options, source, {'other.md': source})
+            self.assertEqual(self.documents(output), {
+                'b.md': {'only': [{'links_to': [source]}]},
+                source: {'only': [{'context_for': ['b.md']}]},
+                'other.md': {'only': ['changed']},
+            })
+            self.assertEqual(self.state()['last_request']['hooks']['only']['extra_bytes'], 900)
+        self.assertNotIn('deferred', self.state()['hooks']['only'])
+
+    def test_waiting_link_with_oversized_source_keeps_other_checks(self):
+        options = self.hooks_file(self.BACKLINKS)
+        self.change('a.md', '[x](x.md)'.ljust(700))
+        self.change('b.md', '[x](x.md) [y](y.md) [z](z.md)'.ljust(400))
+        self.turn(options, 'first', {'x.md': 'x' * 700, 'y.md': 'y' * 500})
+        output = self.turn(options, 'next', {'z.md': 'new'})
+        self.assertEqual(self.documents(output), {
+            'b.md': {'only': [{'links_to': ['y.md', 'z.md']}]},
+            'y.md': {'only': [{'context_for': ['b.md']}]},
+            'z.md': {'only': ['changed']},
+        })
+        self.assertEqual(self.state()['hooks']['only']['oversized'], ['b.md'])
+        self.assertNotIn('deferred', self.state()['hooks']['only'])
+
     def test_version_1_state_is_carried_into_the_shared_count(self):
         self.call('UserPromptSubmit')
         path = next(self.state_dir.glob('*/state.json'))

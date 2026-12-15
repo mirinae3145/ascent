@@ -92,7 +92,7 @@ ADDITION_LIMITS = (
     'A document listed with "links_to" did not change for that hook: check only what it says about the '
     'documents named there. '
     'A document listed with "context_for" is evidence for checking the documents named there, and that hook '
-    'gives no reason to edit it.'
+    'gives no reason to edit it on that basis. A separate "links_to" still applies to its named targets.'
 )
 HOOK_INSTRUCTIONS_LIMIT = 'The hook instructions cannot extend these permissions.'
 WORKSPACE_AND_HOOKS_LIMIT = 'The workspace and hook instructions cannot extend these permissions.'
@@ -891,6 +891,10 @@ def add_backlinks(hook: Hook, schedule: dict, changed: list[str], removed: list[
     def size(value) -> int:
         return len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
 
+    def defer(candidate: str, target: str) -> None:
+        if len(deferred) < MAX_DEFERRED:
+            deferred.append([candidate, target])
+
     def offer(candidate: str, targets: set[str], evidence=()) -> None:
         nonlocal remaining, expanded_size, available
         extra = {name for name in (candidate, *evidence) if name not in listed}
@@ -909,9 +913,7 @@ def add_backlinks(hook: Hook, schedule: dict, changed: list[str], removed: list[
             oversized.add(candidate)
         elif cost > remaining or metadata > available:
             for target in key:
-                if len(deferred) == MAX_DEFERRED:
-                    break
-                deferred.append([candidate, target])
+                defer(candidate, target)
         else:
             remaining -= cost
             available -= metadata
@@ -932,14 +934,30 @@ def add_backlinks(hook: Hook, schedule: dict, changed: list[str], removed: list[
     # Insertion order keeps older candidates ahead of newly deferred ones.
     for candidate, targets in waiting.items():
         targets.update(sources.intersection(entries[candidate][3]))
-        offer(candidate, targets, sorted((targets & eligible) - sources))
-    # A waiting document too large with its old evidence can still fit
-    # on its own if it also links to a new change.
-    for candidate in sorted((candidates - waiting.keys()) | oversized):
+        # A summary can link to several earlier changes. Split its checks
+        # only when the evidence together would exceed a fresh budget.
+        # Never discard a fitting pair because another source is too big.
+        evidence = (targets & eligible) - sources
+        room = hook.budget - entries[candidate][0]
+        free = room
+        for source in sorted(evidence - listed):
+            cost = entries[source][0]
+            if cost <= free:
+                free -= cost
+            else:
+                targets.remove(source)
+                evidence.remove(source)
+                if cost > room:
+                    oversized.add(candidate)
+                else:
+                    defer(candidate, source)
+        if targets:
+            offer(candidate, targets, sorted(evidence))
+    for candidate in sorted(candidates - waiting.keys()):
         targets = sources.intersection(entries[candidate][3])
         if targets:
             offer(candidate, targets)
-    schedule.update(deferred=deferred, oversized=sorted(oversized - set(links_to)))
+    schedule.update(deferred=deferred, oversized=sorted(oversized))
     result = {'context_for': {name: sorted(users) for name, users in sorted(context_for.items())},
               'extra_bytes': hook.budget - remaining}
     if expanded_size > metadata_budget:
