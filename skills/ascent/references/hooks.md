@@ -8,6 +8,7 @@ It accepts the command-hook contracts of [Codex](https://learn.chatgpt.com/docs/
 
 The hook reads paired events, recognizes only marked workspaces, and counts turns and subagent runs that changed selected documents.
 It requests refinement at set intervals and never edits documents itself.
+A user can define several hooks, and a hook can add unchanged documents that link to the changed ones.
 
 ### Events and failures
 
@@ -100,6 +101,7 @@ The file is read as follows:
 - **Settings**: `interval` is a positive integer.
   `instruction_file` is optional and names a file under the rules of [`--instruction-file`](#request-text).
   A relative path resolves against the folder of the hooks file as the option names it.
+  `expand` and `extra_budget_kib` add [unchanged documents](#unchanged-documents).
   A file defines 1 to 16 hooks, and any other table or setting is an error.
 - **Sole source**: `--interval` and `--instruction-file` define a single hook and cannot be combined with `--hooks-file`.
   A registration that combines them skips every event.
@@ -109,6 +111,40 @@ The file is read as follows:
 - **Other registrations**: Registrations that name other hooks for the same workspace, such as another host's, share the count.
   Give a name the same settings in every file that uses it.
   A hook that no event has named for 30 days loses its schedule.
+
+### Unchanged documents
+
+A change can leave another document stale without editing it, such as a summary of the changed record.
+A hook in a [hooks file](#several-hooks) can therefore add unchanged documents that link to its changed or removed ones:
+
+```toml
+[hooks.medium]
+interval = 20
+instruction_file = "medium.txt"
+expand = "backlinks"
+extra_budget_kib = 80
+```
+
+The additions are chosen as follows:
+
+- **Links**: The hook adds selected documents whose Markdown links point directly at one of its changed or removed paths.
+  Links resolve against the linking document, without fragments, and links inside fenced code are ignored.
+  Only one step is followed, and no document is opened to find candidates.
+- **Budget**: `extra_budget_kib` is required and bounds the bytes of unchanged documents that one request adds for the hook.
+  Changed and removed paths are outside it, and each of the hooks due together spends its own budget.
+- **Waiting**: A candidate that does not fit waits for the hook's next request and comes first there, if it still links to its source.
+  A source that has not changed again returns with it as evidence, within the same budget.
+  A candidate larger than the whole budget is left out and reported by `--diagnose`.
+- **Workspace limit**: `hook.unchanged_include` in `.ascent.toml` narrows which selected documents any hook may add.
+  It takes the patterns of [selected documents](#selected-documents).
+  Omitting it leaves every selected document eligible, and an empty list turns additions off.
+- **Modes**: `expand` is `"none"` by default, and a value other than these two is an error.
+  The single hook of `--interval` adds nothing.
+
+The request gives each addition's reason in place of `changed`.
+`links_to` names the changed or removed documents that an added document links to, and the pass checks only what it says about them.
+`context_for` marks a returned source as evidence for the documents it names, and the hook gives no reason to edit it.
+A link only names a candidate, so the pass decides whether the document's text depends on the change.
 
 ### Subagent runs
 
@@ -200,6 +236,7 @@ The option works as follows:
 A request from [several hooks](#several-hooks) names the hooks in the frame's opening and data.
 After the workspace's guidance, it labels the instructions `User hooks from --hooks-file:` and gives each due hook's instruction under its name.
 Its data is one `Documents` object that maps each path to the hooks that list it, each with the reason `changed` or `removed`.
+An [unchanged document](#unchanged-documents) carries its own reason, and the limits then say how far the pass may go in it.
 The closing limit names the hook instructions in place of the user instruction.
 
 ## Selected documents and state
@@ -266,6 +303,8 @@ For each path it reuses the last SHA-256 hash if the byte count and modification
 It reads new or changed files with up to eight workers.
 A timestamp change alone triggers a read but only a different hash counts as a content change.
 
+The same read yields the document's links to other Markdown files, which the cache keeps for [unchanged documents](#unchanged-documents).
+
 An edit that preserves both size and modification time can go undetected, including on filesystems that round timestamps.
 A cache hit also skips checking whether the file can still be opened.
 A file that changes while it is read is read again, and the event is skipped only if it changes during all three attempts.
@@ -274,14 +313,15 @@ Use `--diagnose` for a full read that leaves the cache untouched.
 ### Saved state
 
 The hook retains paths, file sizes, modification times, SHA-256 hashes, the count, hook names and schedules, turn, session and subagent identifiers, and request metadata.
-There is no transcript collection, network call, or stored document content.
+It also retains the paths that each document's Markdown links point to.
+There is no transcript collection, network call, or other stored document content.
 State is stored and limited as follows:
 
 - **Location**: State defaults to `$XDG_STATE_HOME/ascent` or `~/.local/state/ascent` on POSIX, and `%LOCALAPPDATA%/Ascent/state` on Windows.
   `--state-dir PATH` overrides it and must remain outside the workspace.
 - **Separation**: Each workspace worktree has its own state keyed by its canonical directory.
   Sessions reusing that directory share its pending paths.
-- **Hash cache**: A separate `hashes-v1.json` beside the worktree's `state.json` holds one snapshot for reuse across sessions.
+- **Hash cache**: A separate `hashes-v1.json` beside the worktree's `state.json` holds one snapshot, with each document's links, for reuse across sessions.
   Missing or invalid cache entries cause fresh reads.
   The cache is independent of the baselines used to compare each turn or subagent run.
 - **Pruning**: Session and subagent snapshots older than 30 days and excess inactive entries are pruned, as are the schedules of hooks unnamed for 30 days.
@@ -289,6 +329,7 @@ State is stored and limited as follows:
 - **Earlier versions**: State from a version that reset its counter at each request is carried into the shared count at the next saved event.
   Such a version cannot read the new state and skips its events, so remove the workspace's state folder before going back to one.
 - **Size limits**: The observer refuses oversized snapshots (2 MiB per file, 16 MiB total, 2,000 selected files) rather than comparing a partial snapshot.
+  It keeps at most 512 link targets for a document and 1,000 waiting pairs for a hook, and drops the rest.
 
 ## Registration
 
@@ -330,11 +371,16 @@ It also reports the shared count and pending paths, session counts, and the last
 Its `guidance` field names the layers a request would use, joined by `+` from `default`, `workspace`, and `user`, such as `default+user`, without any instruction's text.
 It includes no document contents, hashes, prompts, or transcript data.
 
-Its `hooks` field gives each hook's interval, whether it has an instruction, and its pending paths.
-There, `since` is the count at the hook's last request, or the boundary a new hook started from.
-`next_boundary` is the count at which the hook is next due.
-The single hook of a registration without a hooks file is reported as `--interval`.
-With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
+Its `hooks` field describes each hook, and the single hook of a registration without a hooks file appears as `--interval`:
+
+- **Schedule**: `interval`, `since`, and `next_boundary`.
+  `since` is the count at the hook's last request, or the boundary a new hook started from.
+  `next_boundary` is the count at which the hook is next due.
+- **Paths and instruction**: `pending_paths`, and whether the hook has an `instruction`.
+  With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
+- **Additions**: `expand`, and for a hook that adds [unchanged documents](#unchanged-documents) its budget, `deferred`, and `oversized`.
+  `deferred` holds the waiting pairs of candidate and source, and `oversized` the candidates left out.
+  The last request gives each such hook's `links_to`, `context_for`, and the `extra_bytes` charged to its budget.
 
 The response's `status` and `stage` fields are read as follows:
 
@@ -365,4 +411,6 @@ The hook has these further limitations:
 - **Subagent scope**: A subagent run also captures edits that others make while it runs.
   A subagent working in another directory, such as a separate worktree, is outside its parent's workspace.
 - **Unrecorded knowledge**: The hook observes changes to existing project records, so it cannot recover knowledge that was never written down.
+- **Unlinked dependencies**: Unchanged documents are found only through Markdown links between selected documents.
+  A dependency stated in prose, or a link written as HTML, adds nothing.
 - **Native Windows**: Native Windows behavior requires Windows execution checks; the implementation uses platform-specific standard-library locks.

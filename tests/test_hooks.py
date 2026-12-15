@@ -670,13 +670,13 @@ class HooksTest(unittest.TestCase):
         os.utime(replacement, ns=(info.st_mtime_ns, info.st_mtime_ns))
         replacement.replace(note)
         with self.assertRaises(ValueError):
-            HOOK.document_hash(note, info)
+            HOOK.document_contents(note, info)
 
     def test_document_changed_during_snapshot_is_read_again(self):
         self.call('UserPromptSubmit')
         self.change('own.md', 'edited in this turn')
         log = self.change('log.md', 'one\n')
-        original = HOOK.document_hash
+        original = HOOK.document_contents
         writes = []
 
         def racing(path, info):
@@ -690,12 +690,12 @@ class HooksTest(unittest.TestCase):
         event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
         args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
         limit = HOOK.READ_ATTEMPTS
-        with patch.object(HOOK, 'document_hash', racing), self.assertRaises(ValueError):
+        with patch.object(HOOK, 'document_contents', racing), self.assertRaises(ValueError):
             HOOK.handle(event, args)
         self.assertFalse(self.state()['sessions']['s1']['handled'])
         writes.clear()
         limit = 1
-        with patch.object(HOOK, 'document_hash', racing):
+        with patch.object(HOOK, 'document_contents', racing):
             HOOK.handle(event, args)
         self.assertEqual(writes, [log])
         self.assertEqual(self.pending(), ['log.md', 'own.md'])
@@ -1427,14 +1427,225 @@ class HooksTest(unittest.TestCase):
         self.assertNotIn('interval', report)
         self.assertEqual((report['changed_turns'], report['pending_paths']), (3, ['a.md', 'b.md', 'c.md']))
         self.assertEqual(report['hooks'], {
-            'small': {'interval': 2, 'instruction': True, 'since': 2, 'next_boundary': 4, 'pending_paths': ['c.md']},
+            'small': {'interval': 2, 'instruction': True, 'since': 2, 'next_boundary': 4, 'pending_paths': ['c.md'],
+                      'expand': 'none'},
             'large': {'interval': 4, 'instruction': True, 'since': 0, 'next_boundary': 4,
-                      'pending_paths': ['a.md', 'b.md', 'c.md']},
+                      'pending_paths': ['a.md', 'b.md', 'c.md'], 'expand': 'none'},
         })
         self.assertEqual(report['last_request']['hooks'], {'small': {'changed': ['a.md', 'b.md'], 'removed': []}})
         self.assertNotIn('Drop posted drafts.', json.dumps(report))
         single = self.diagnose()[1]
         self.assertEqual((single['interval'], list(single['hooks'])), (5, ['--interval']))
+
+    def test_local_links_resolve_markdown_targets_inside_the_workspace(self):
+        text = '\n'.join([
+            'See [the log](log.md#today), [the entry](../README.md), and [a folder](sub/).',
+            '[spaced](<with space.md> "title") and [encoded](with%20percent.md?plain=1)',
+            '[site](https://example.com/page.md) [mail](mailto:someone@example.com) [drive](C:/notes.md)',
+            '[absolute](/srv/notes.md) [outside](../../elsewhere.md) [image](figure.png)',
+            '[reference]: ./deep/../reference.md',
+            '   [indented]: <angle reference.md>',
+            '```markdown',
+            '[example](in-code.md)',
+            '```',
+            '~~~~',
+            '```',
+            '[example](in-tilde-code.md)',
+            '~~~~',
+            '[after](after.md)',
+        ])
+        self.assertEqual(HOOK.local_links('docs/index.md', text.encode()), [
+            'README.md', 'docs/after.md', 'docs/angle reference.md', 'docs/log.md', 'docs/reference.md',
+            'docs/with percent.md', 'docs/with space.md'])
+        self.assertEqual(HOOK.local_links('index.md', b'[up](../README.md) [here](./notes.md)'), ['notes.md'])
+        self.assertEqual(HOOK.local_links('index.md', b'\xff[here](notes.md)'), [])
+        many = ''.join(f'[n](n{n:04}.md)' for n in range(HOOK.MAX_LINKS + 1)).encode()
+        self.assertEqual(len(HOOK.local_links('index.md', many)), HOOK.MAX_LINKS)
+
+    def turn(self, options, turn, edits=None, remove=()):
+        self.call('UserPromptSubmit', turn, interval=None, options=options)
+        for name, text in (edits or {}).items():
+            self.change(name, text)
+        for name in remove:
+            (self.workspace / name).unlink()
+        return self.call('Stop', turn, interval=None, options=options)
+
+    def linked_records(self):
+        self.change('README.md', '# Sample\n\nSee [the log](docs/log.md#today).\n')
+        self.change('docs/index.md', '[log]: log.md\n[up](../README.md)\n')
+        self.change('docs/log.md', 'first')
+        self.change('plain.md', 'no links')
+
+    BACKLINKS = '[hooks.only]\ninterval = 1\nexpand = "backlinks"\nextra_budget_kib = 1\n'
+
+    def test_backlink_hook_adds_unchanged_documents_that_link_to_a_change(self):
+        self.linked_records()
+        options = self.hooks_file('[hooks.small]\ninterval = 1\n'
+                                  '[hooks.medium]\ninterval = 2\nexpand = "backlinks"\nextra_budget_kib = 1\n')
+        first = self.turn(options, 'one', {'docs/log.md': 'second'})
+        self.assertEqual(self.documents(first), {'docs/log.md': {'small': ['changed']}})
+        self.assertNotIn(HOOK.ADDITION_LIMITS, first['reason'])
+        # Only the backlink hook adds the unchanged documents, also when both hooks share the request.
+        second = self.turn(options, 'two', {'plain.md': 'still no links'})
+        self.assertEqual(self.documents(second), {
+            'README.md': {'medium': [{'links_to': ['docs/log.md']}]},
+            'docs/index.md': {'medium': [{'links_to': ['docs/log.md']}]},
+            'docs/log.md': {'medium': ['changed']},
+            'plain.md': {'small': ['changed'], 'medium': ['changed']},
+        })
+        self.assertIn(HOOK.REQUEST_LIMITS + ' ' + HOOK.ADDITION_LIMITS + ' Workspace: ', second['reason'])
+        request = self.state()['last_request']
+        self.assertEqual(request['paths'], ['README.md', 'docs/index.md', 'docs/log.md', 'plain.md'])
+        sizes = sum((self.workspace / name).stat().st_size for name in ('README.md', 'docs/index.md'))
+        self.assertEqual(request['hooks']['medium'], {
+            'changed': ['docs/log.md', 'plain.md'], 'removed': [], 'context_for': {}, 'extra_bytes': sizes,
+            'links_to': {'README.md': ['docs/log.md'], 'docs/index.md': ['docs/log.md']}})
+        self.assertEqual(request['hooks']['small'], {'changed': ['plain.md'], 'removed': []})
+
+    def test_backlinks_reach_references_to_a_removed_document(self):
+        self.linked_records()
+        output = self.turn(self.hooks_file(self.BACKLINKS), 'one', remove=['docs/log.md'])
+        self.assertEqual(self.documents(output), {
+            'README.md': {'only': [{'links_to': ['docs/log.md']}]},
+            'docs/index.md': {'only': [{'links_to': ['docs/log.md']}]},
+            'docs/log.md': {'only': ['removed']},
+        })
+        self.assertEqual(self.state()['last_request']['removed'], ['docs/log.md'])
+
+    def test_changed_documents_are_not_added_as_backlinks(self):
+        self.linked_records()
+        output = self.turn(self.hooks_file(self.BACKLINKS), 'one',
+                           {'docs/log.md': 'second', 'README.md': 'Now see [the log](docs/log.md).'})
+        self.assertEqual(self.documents(output)['README.md'], {'only': ['changed']})
+
+    def test_workspace_limits_the_unchanged_documents_a_hook_may_add(self):
+        self.linked_records()
+        marker = self.workspace / '.ascent.toml'
+        marker.write_text('[hook]\nunchanged_include = ["docs/*.md"]\n')
+        options = self.hooks_file(self.BACKLINKS)
+        output = self.turn(options, 'one', {'docs/log.md': 'second'})
+        self.assertEqual(sorted(self.documents(output)), ['docs/index.md', 'docs/log.md'])
+        self.assertEqual(self.diagnose(options)[1]['unchanged_include'], ['docs/*.md'])
+        marker.write_text('[hook]\nunchanged_include = []\n')
+        output = self.turn(options, 'two', {'docs/log.md': 'third'})
+        self.assertEqual(self.documents(output), {'docs/log.md': {'only': ['changed']}})
+        marker.write_text('')
+        self.assertNotIn('unchanged_include', self.diagnose(options)[1])
+
+    def test_invalid_unchanged_include_is_a_config_error(self):
+        for value in ('"*.md"', '["../outside.md"]', '[1]'):
+            with self.subTest(value=value):
+                (self.workspace / '.ascent.toml').write_text(f'[hook]\nunchanged_include = {value}\n')
+                result, report = self.diagnose()
+                self.assertEqual((result.returncode, report['stage']), (1, 'config'))
+                self.assertIsNone(self.call('UserPromptSubmit'))
+                self.assertFalse(self.state_dir.exists())
+
+    def budgeted_records(self, log='first'):
+        link = '[log](log.md)\n'
+        self.change('docs/a.md', link.ljust(600, 'a'))
+        self.change('docs/b.md', link.ljust(600, 'b'))
+        self.change('docs/huge.md', link.ljust(2000, 'h'))
+        self.change('docs/log.md', log)
+        self.change('plain.md', 'no links')
+
+    def test_additions_beyond_the_budget_wait_for_the_next_request(self):
+        self.budgeted_records()
+        options = self.hooks_file(self.BACKLINKS)
+        first = self.turn(options, 'one', {'docs/log.md': 'second'})
+        self.assertEqual(self.documents(first), {'docs/a.md': {'only': [{'links_to': ['docs/log.md']}]},
+                                                 'docs/log.md': {'only': ['changed']}})
+        schedule = self.diagnose(options)[1]['hooks']['only']
+        self.assertEqual((schedule['expand'], schedule['extra_budget_kib']), ('backlinks', 1))
+        # A document larger than the whole budget is reported, and a smaller one waits with its link.
+        self.assertEqual((schedule['deferred'], schedule['oversized']),
+                         ([['docs/b.md', 'docs/log.md']], ['docs/huge.md']))
+        self.assertEqual(self.state()['last_request']['hooks']['only']['extra_bytes'], 600)
+        # The source has left the hook's list by the next request, so it comes back as evidence.
+        second = self.turn(options, 'two', {'plain.md': 'still no links'})
+        self.assertEqual(self.documents(second), {
+            'docs/b.md': {'only': [{'links_to': ['docs/log.md']}]},
+            'docs/log.md': {'only': [{'context_for': ['docs/b.md']}]},
+            'plain.md': {'only': ['changed']},
+        })
+        self.assertIn(HOOK.ADDITION_LIMITS, second['reason'])
+        self.assertEqual(self.state()['last_request']['hooks']['only']['extra_bytes'], 606)
+        schedule = self.state()['hooks']['only']
+        self.assertNotIn('deferred', schedule)
+        self.assertNotIn('oversized', schedule)
+
+    def test_waiting_addition_gets_a_request_without_a_changed_document(self):
+        self.budgeted_records()
+        options = self.hooks_file(self.BACKLINKS)
+        self.turn(options, 'one', {'docs/log.md': 'second'})
+        # Another registration counts a turn whose document then leaves the selection.
+        self.turns((), ['tmp'], interval=9)
+        (self.workspace / '.ascent.toml').write_text('[hook]\nexclude = ["tmp.md"]\n')
+        output = self.turn(options, 'three')
+        self.assertEqual(self.documents(output), {
+            'docs/b.md': {'only': [{'links_to': ['docs/log.md']}]},
+            'docs/log.md': {'only': [{'context_for': ['docs/b.md']}]},
+        })
+
+    def test_waiting_pair_too_large_for_a_whole_budget_is_reported(self):
+        self.budgeted_records(log='l' * 500)
+        options = self.hooks_file(self.BACKLINKS)
+        self.turn(options, 'one', {'docs/log.md': 'm' * 500})
+        self.assertEqual(self.state()['hooks']['only']['deferred'], [['docs/b.md', 'docs/log.md']])
+        output = self.turn(options, 'two', {'plain.md': 'still no links'})
+        self.assertEqual(self.documents(output), {'plain.md': {'only': ['changed']}})
+        schedule = self.state()['hooks']['only']
+        self.assertEqual(schedule['oversized'], ['docs/b.md'])
+        self.assertNotIn('deferred', schedule)
+
+    def test_waiting_addition_is_dropped_when_its_link_or_eligibility_is_gone(self):
+        cases = {
+            'link removed': lambda: self.change('docs/b.md', 'no link any more'),
+            'not eligible': lambda: (self.workspace / '.ascent.toml').write_text(
+                '[hook]\nunchanged_include = ["docs/a.md"]\n'),
+            'expansion off': lambda: self.hooks_file('[hooks.only]\ninterval = 1\n'),
+        }
+        for name, act in cases.items():
+            with self.subTest(case=name):
+                self.budgeted_records()
+                options = self.hooks_file(self.BACKLINKS)
+                self.turn(options, f'{name} one', {'docs/log.md': f'{name} second'})
+                self.assertEqual(self.state()['hooks']['only']['deferred'], [['docs/b.md', 'docs/log.md']])
+                self.call('UserPromptSubmit', f'{name} two', interval=None, options=options)
+                act()
+                self.change('plain.md', name)
+                output = self.call('Stop', f'{name} two', interval=None, options=options)
+                documents = self.documents(output)
+                self.assertNotIn('docs/log.md', documents)
+                self.assertEqual(documents.get('docs/b.md'), {'only': ['changed']} if name == 'link removed' else None)
+                self.assertNotIn('deferred', self.state()['hooks']['only'])
+                (self.workspace / '.ascent.toml').write_text('')
+
+    def test_invalid_expansion_settings_are_hooks_file_errors(self):
+        for settings in ('expand = "rotation"', 'expand = true', 'expand = "backlinks"',
+                         'expand = "backlinks"\nextra_budget_kib = 0', 'extra_budget_kib = 1.5',
+                         'extra_budget_kib = true'):
+            with self.subTest(settings=settings):
+                options = self.hooks_file(f'[hooks.only]\ninterval = 1\n{settings}\n')
+                result, report = self.diagnose(options)
+                self.assertEqual((result.returncode, report['stage'], report['error']), (1, 'hooks-file', 'ValueError'))
+                self.assertIsNone(self.call('UserPromptSubmit', interval=None, options=options))
+                self.assertFalse(self.state_dir.exists())
+        # A budget may stay in the file while expansion is off.
+        options = self.hooks_file('[hooks.only]\ninterval = 1\nexpand = "none"\nextra_budget_kib = 8\n')
+        self.assertEqual(self.diagnose(options)[1]['hooks']['only']['expand'], 'none')
+
+    def test_cache_keeps_each_document_links_and_replaces_entries_without_them(self):
+        self.linked_records()
+        self.call('UserPromptSubmit')
+        cache = next(self.state_dir.glob('*/hashes-v1.json'))
+        entries = json.loads(cache.read_text())
+        self.assertEqual(entries['docs/index.md'][3], ['README.md', 'docs/log.md'])
+        self.assertEqual(entries['plain.md'][3], [])
+        # An entry written before links were kept is read again rather than trusted.
+        cache.write_text(json.dumps({name: entry[:3] for name, entry in entries.items()}))
+        self.call('UserPromptSubmit', 'two')
+        self.assertEqual(json.loads(cache.read_text()), entries)
 
 
 if __name__ == '__main__':

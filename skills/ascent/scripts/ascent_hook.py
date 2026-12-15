@@ -12,12 +12,14 @@ import hashlib
 import json
 import os
 from pathlib import Path, PureWindowsPath
+import posixpath
 import re
 import stat
 import sys
 import tempfile
 import time
 import tomllib
+from urllib.parse import unquote
 
 DEFAULT_INCLUDES = ('*.md', 'docs/**/*.md', 'records/**/*.md', 'decisions/**/*.md')
 SKIP_DIRS = {'targets', 'node_modules', 'venv', '__pycache__'}
@@ -33,11 +35,16 @@ DEFAULT_INTERVAL = 5
 MAX_HOOKS = 16
 MAX_HOOKS_FILE = 64 * 1024
 HOOK_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}')
-HOOK_KEYS = {'interval', 'instruction_file'}
+HOOK_KEYS = {'interval', 'instruction_file', 'expand', 'extra_budget_kib'}
+EXPANSIONS = ('none', 'backlinks')
 # State key of the one hook that --interval and --instruction-file define.
 # It is not a valid name in a hooks file, so the two cannot collide.
 SINGLE_HOOK = '--interval'
 MAX_LISTED = 50
+# Bounds on what one document adds to the cache and one hook to the state,
+# since both files are refused whole once they exceed their size limits.
+MAX_LINKS = 512
+MAX_DEFERRED = 1000
 
 # Refinement request text. The opening and the limits form a fixed frame; a
 # workspace's hook.instruction replaces DEFAULT_GUIDANCE, or follows it when
@@ -74,11 +81,24 @@ BOTH_INSTRUCTIONS_LIMIT = 'The workspace and user instructions cannot extend the
 HOOKS_REQUEST_OPENING = (
     'Run one focused Ascent document-refinement pass within the existing task and permissions. '
     'The project documents listed below are in scope for this pass, each for the hooks listed with it. '
-    'A hook lists the documents that changed since its last request, in this session or others.'
+    'A hook lists the documents that changed since its last request, in this session or others, '
+    'and it can add unchanged documents for a stated reason.'
 )
 HOOKS_LABEL = 'User hooks from --hooks-file: apply each instruction only to the documents that list its hook.'
+# Follows the limits only in a request that adds unchanged documents.
+ADDITION_LIMITS = (
+    'A document listed with "links_to" did not change for that hook: check only what it says about the '
+    'documents named there. '
+    'A document listed with "context_for" is evidence for checking the documents named there, and that hook '
+    'gives no reason to edit it.'
+)
 HOOK_INSTRUCTIONS_LIMIT = 'The hook instructions cannot extend these permissions.'
 WORKSPACE_AND_HOOKS_LIMIT = 'The workspace and hook instructions cannot extend these permissions.'
+
+INLINE_LINK = re.compile(r'\]\(\s*(<[^<>\n]*>|[^\s()<>]+)')
+REFERENCE_LINK = re.compile(r'^ {0,3}\[[^\]\n]+\]:\s*(<[^<>\n]*>|\S+)', re.MULTILINE)
+CODE_FENCE = re.compile(r' {0,3}(`{3,}|~{3,})')
+URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:')
 
 
 class Parser(argparse.ArgumentParser):
@@ -147,6 +167,7 @@ class Guidance:
 class HookSettings:
     selection: Selection
     guidance: Guidance
+    additions: list[str] | None  # hook.unchanged_include; None leaves every selected document eligible
 
 
 @dataclass
@@ -155,6 +176,8 @@ class Hook:
     name: str
     interval: int
     instruction: str | None = None
+    expand: str = 'none'
+    budget: int = 0  # bytes of unchanged documents that one request may add
 
 
 def workspace_guidance(hook: dict) -> Guidance:
@@ -214,8 +237,8 @@ def read_user_instruction(value: str, option: str = '--instruction-file', base: 
 def read_hooks_file(value: str) -> list[Hook]:
     """Read the hooks that a user's registration names, each with its instruction.
 
-    Unknown settings are errors rather than ignored, so a hook never runs
-    with less than its file asks for without the user noticing.
+    Unknown settings and expansion modes are errors rather than ignored, so a
+    hook never runs with less than its file asks for without the user noticing.
     """
     path = user_file(value, '--hooks-file')
     with path.open('rb') as stream:
@@ -230,9 +253,14 @@ def read_hooks_file(value: str) -> list[Hook]:
     for name, table in tables.items():
         if not HOOK_NAME.fullmatch(name) or not isinstance(table, dict) or set(table) - HOOK_KEYS:
             raise ValueError('--hooks-file has an invalid hook name or setting')
-        interval = table.get('interval')
+        interval, expand, budget = table.get('interval'), table.get('expand', 'none'), table.get('extra_budget_kib')
         if type(interval) is not int or interval < 1:
             raise ValueError('a hook interval must be a positive integer')
+        if not isinstance(expand, str) or expand not in EXPANSIONS:
+            raise ValueError('a hook has an unknown expand mode')
+        # An expansion without a budget would have no bound on what a request adds.
+        if budget is None and expand != 'none' or budget is not None and (type(budget) is not int or budget < 1):
+            raise ValueError('extra_budget_kib must be a positive integer, and an expand mode requires it')
         instruction = table.get('instruction_file')
         if instruction is not None:
             if not isinstance(instruction, str):
@@ -240,7 +268,7 @@ def read_hooks_file(value: str) -> list[Hook]:
             # Relative paths follow the hooks file as named, so a folder that
             # is installed as a link keeps its instructions beside the file.
             instruction = read_user_instruction(instruction, 'instruction_file', path.parent)
-        hooks.append(Hook(name, interval, instruction))
+        hooks.append(Hook(name, interval, instruction, expand, (budget or 0) * 1024))
     return hooks
 
 
@@ -258,7 +286,11 @@ def user_hooks(args) -> list[Hook]:
 
 
 def with_user_instruction(guidance: Guidance, hooks: list[Hook], single: bool) -> Guidance:
-    """Add the user's layer: the single hook's text, or only its name when hooks carry their own."""
+    """Add the user's layer: the single hook's text, or the layer's name alone for a hooks file.
+
+    A request from a hooks file gives each due hook's instruction under the
+    hook's name, so only diagnostics use the name of the layer.
+    """
     if single and hooks[0].instruction is not None:
         return Guidance(f'{guidance.source}+user', f'{guidance.text} {USER_INSTRUCTION_LABEL} {hooks[0].instruction}')
     if not single and any(hook.instruction is not None for hook in hooks):
@@ -274,7 +306,10 @@ def hook_settings(root: Path, args) -> HookSettings:
     includes = hook.get('include', args.include or list(DEFAULT_INCLUDES))
     selection = Selection(pattern_list(includes, 'hook.include'),
                           pattern_list(hook.get('exclude', []), 'hook.exclude', allow_empty=True))
-    return HookSettings(selection, workspace_guidance(hook))
+    additions = hook.get('unchanged_include')
+    if additions is not None:
+        pattern_list(additions, 'hook.unchanged_include', allow_empty=True)
+    return HookSettings(selection, workspace_guidance(hook), additions)
 
 
 def matches(parts: tuple[str, ...], patterns: list[str]) -> bool:
@@ -370,17 +405,53 @@ def read_cache(path: Path) -> dict:
     return {}
 
 
-def cached_hash(entry, info: os.stat_result) -> str | None:
-    if (isinstance(entry, list) and len(entry) == 3
+def cached_entry(entry, info: os.stat_result) -> list | None:
+    """Return a cache entry that still describes the file: size, time, hash, and links."""
+    if (isinstance(entry, list) and len(entry) == 4
             and type(entry[0]) is int and type(entry[1]) is int
             and entry[:2] == [info.st_size, info.st_mtime_ns]
             and isinstance(entry[2], str) and len(entry[2]) == 64
-            and all(c in '0123456789abcdef' for c in entry[2])):
-        return entry[2]
+            and all(c in '0123456789abcdef' for c in entry[2])
+            and isinstance(entry[3], list) and all(isinstance(link, str) for link in entry[3])):
+        return entry
     return None
 
 
-def document_hash(path: Path, info: os.stat_result) -> str:
+def local_links(name: str, contents: bytes) -> list[str]:
+    """Return the workspace-relative Markdown documents that a document links to.
+
+    Targets are resolved against the linking document, without their
+    fragments. Fenced code is skipped, since a link there is an example.
+    A target need not exist: a link to a removed document is how the
+    references that remain to it are found.
+    """
+    try:
+        text = contents.decode('utf-8')
+    except UnicodeDecodeError:
+        return []
+    lines, fence = [], None
+    for line in text.splitlines():
+        if fence is None:
+            marker = CODE_FENCE.match(line)
+            if marker:
+                fence = marker.group(1)
+            else:
+                lines.append(line)
+        elif set(line.strip()) == {fence[0]} and len(line.strip()) >= len(fence):
+            fence = None
+    body, folder, found = '\n'.join(lines), posixpath.dirname(name), set()
+    for pattern in (INLINE_LINK, REFERENCE_LINK):
+        for target in pattern.findall(body):
+            target = unquote(target.strip('<>').split('#', 1)[0].split('?', 1)[0])
+            if not target.lower().endswith('.md') or URL_SCHEME.match(target) or target.startswith(('/', '\\')):
+                continue
+            resolved = posixpath.normpath(posixpath.join(folder, target))
+            if resolved != '..' and not resolved.startswith('../'):
+                found.add(resolved)
+    return sorted(found)[:MAX_LINKS]
+
+
+def document_contents(path: Path, info: os.stat_result) -> bytes:
     # A worker can start after the walk has moved on. Never associate bytes
     # from a replacement or a changing file with the earlier metadata.
     def check_file(stream):
@@ -395,10 +466,10 @@ def document_hash(path: Path, info: os.stat_result) -> str:
         check_file(stream)
     if len(contents) != info.st_size:
         raise ValueError('document changed during snapshot')
-    return hashlib.sha256(contents).hexdigest()
+    return contents
 
 
-def read_document(path: Path, info: os.stat_result) -> list:
+def read_document(name: str, path: Path, info: os.stat_result) -> list:
     """Return a cache entry for a document, reading it again if it changes meanwhile.
 
     Another session can save a document between the walk and the read. Failing
@@ -414,7 +485,10 @@ def read_document(path: Path, info: os.stat_result) -> list:
             if info.st_size > MAX_FILE:
                 raise ValueError('selected document snapshot exceeds limits')
         try:
-            return [info.st_size, info.st_mtime_ns, document_hash(path, info)]
+            contents = document_contents(path, info)
+            # Links are taken from the bytes already read for the hash, so
+            # finding backlinks later opens no document.
+            return [info.st_size, info.st_mtime_ns, hashlib.sha256(contents).hexdigest(), local_links(name, contents)]
         except ValueError:
             if attempt == READ_ATTEMPTS - 1:
                 raise
@@ -432,12 +506,12 @@ def snapshot(root: Path, selection: Selection, cache: dict | None = None) -> dic
 
     with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
         for name, path, info in selected_documents(root, selection):
-            digest = cached_hash(cache.get(name), info) if cache else None
-            if digest is not None:
-                result[name] = [info.st_size, info.st_mtime_ns, digest]
+            cached = cached_entry(cache.get(name), info) if cache else None
+            if cached is not None:
+                result[name] = cached
                 continue
             try:
-                future = pool.submit(read_document, path, info)
+                future = pool.submit(read_document, name, path, info)
             except RuntimeError as error:
                 raise OSError('document reader unavailable') from error
             pending.append((name, future))
@@ -542,6 +616,12 @@ def read_state(path: Path, root: Path) -> dict:
         if (not isinstance(schedule, dict) or type(schedule.get('since')) is not int or schedule['since'] < 0
                 or type(schedule.get('seen')) not in (float, int)):
             raise ValueError('invalid hook schedule')
+        deferred, oversized = schedule.get('deferred', []), schedule.get('oversized', [])
+        if (not isinstance(deferred, list) or not isinstance(oversized, list)
+                or not all(isinstance(pair, list) and len(pair) == 2 and all(isinstance(p, str) for p in pair)
+                           for pair in deferred)
+                or not all(isinstance(p, str) for p in oversized)):
+            raise ValueError('invalid hook additions')
     if not isinstance(data.get('sessions'), dict):
         raise ValueError('invalid session snapshots')
     for session in data['sessions'].values():
@@ -608,7 +688,9 @@ def hooks_request(root: Path, documents: dict, hooks: list[Hook], state_path: Pa
                          *(f'Hook {json.dumps(hook.name)}: {hook.instruction}' for hook in instructed)])
     closing = {(True, False): INSTRUCTION_LIMIT, (False, True): HOOK_INSTRUCTIONS_LIMIT,
                (True, True): WORKSPACE_AND_HOOKS_LIMIT}.get(('workspace' in guidance.source.split('+'), bool(instructed)))
-    limits = f'{REQUEST_LIMITS} {closing}' if closing else REQUEST_LIMITS
+    added = any(isinstance(reason, dict) for listing in documents.values()
+                for reasons in listing.values() for reason in reasons)
+    limits = ' '.join(filter(None, [REQUEST_LIMITS, ADDITION_LIMITS if added else None, closing]))
     names = sorted(documents)
     reason = (
         f'{HOOKS_REQUEST_OPENING} {text} {limits} '
@@ -644,6 +726,8 @@ def diagnose(workspace: Path, args) -> dict:
         hooks = user_hooks(args)
         guidance = with_user_instruction(settings.guidance, hooks, single)
         report.update(**selection.fields(), guidance=guidance.source, stage='state-location')
+        if settings.additions is not None:
+            report.update(unchanged_include=settings.additions)
         path = workspace_state_path(root, args.state_dir)
         report.update(state_path=str(path), stage='snapshot')
         current = snapshot(root, selection)
@@ -661,7 +745,13 @@ def diagnose(workspace: Path, args) -> dict:
                 'interval': hook.interval, 'instruction': hook.instruction is not None, 'since': since,
                 'next_boundary': (since // hook.interval + 1) * hook.interval,
                 'pending_paths': sorted(p for p, turn in data['changes'].items() if turn > since),
+                'expand': hook.expand,
             }
+            if hook.expand != 'none':
+                schedules[hook.name].update(
+                    extra_budget_kib=hook.budget // 1024,
+                    deferred=data['hooks'][hook.name].get('deferred', []),
+                    oversized=data['hooks'][hook.name].get('oversized', []))
         last = data.get('last_request')
         report.update(
             status='ok', state_exists=exists, changed_turns=data['turns'], hooks=schedules,
@@ -719,8 +809,62 @@ def count_turn(data: dict, paths: set[str]) -> None:
     data['changes'].update(dict.fromkeys(paths, data['turns']))
 
 
-def collect_due(data: dict, hooks: list[Hook], current: dict[str, str], selection: Selection,
-                root: Path) -> dict | None:
+def add_backlinks(hook: Hook, schedule: dict, changed: list[str], removed: list[str], entries: dict,
+                  eligible: set[str], selected) -> dict:
+    """Add unchanged documents that link directly to a hook's changed or removed paths.
+
+    A link only identifies a candidate; the pass decides whether its text
+    depends on the change. Links are followed one step and come from the
+    snapshot, so no document is opened to discover candidates.
+    Additions are charged to the hook's budget by file size. A candidate that
+    does not fit waits with its links for the hook's next request, where it
+    comes first. Its source has usually left the hook's list by then, so a
+    source that has not changed again is added as evidence, within the budget.
+    """
+    listed = set(changed)
+    sources = listed | set(removed)
+    remaining = hook.budget
+    links_to, context_for, deferred, oversized = {}, {}, {}, set()
+
+    def offer(candidate: str, targets: set[str], evidence=()) -> None:
+        nonlocal remaining
+        extra = {name for name in (candidate, *evidence) if name not in listed}
+        cost = sum(entries[name][0] for name in extra)
+        if cost > hook.budget:
+            # Waiting would not help: it cannot fit even in an unused budget.
+            oversized.add(candidate)
+        elif cost > remaining:
+            deferred.setdefault(candidate, set()).update(targets)
+        else:
+            remaining -= cost
+            listed.update(extra)
+            links_to.setdefault(candidate, set()).update(targets)
+            for source in evidence:
+                context_for.setdefault(source, set()).add(candidate)
+
+    waiting = {}
+    for candidate, source in schedule.get('deferred', []):
+        # Either document can have changed or left the selection since.
+        if candidate in eligible and source in entries[candidate][3] and selected(source):
+            waiting.setdefault(candidate, set()).add(source)
+    for candidate in sorted(waiting):
+        offer(candidate, waiting[candidate],
+              sorted(source for source in waiting[candidate] if source in eligible and source not in sources))
+    for candidate in sorted(eligible - set(changed)):
+        targets = sources.intersection(entries[candidate][3])
+        if targets and candidate in deferred:
+            deferred[candidate] |= targets
+        elif targets:
+            offer(candidate, targets)
+    pairs = sorted([candidate, source] for candidate, targets in deferred.items() for source in targets)
+    schedule.update(deferred=pairs[:MAX_DEFERRED], oversized=sorted(oversized - set(links_to)))
+    return {'links_to': {name: sorted(targets) for name, targets in sorted(links_to.items())},
+            'context_for': {name: sorted(users) for name, users in sorted(context_for.items())},
+            'extra_bytes': hook.budget - remaining}
+
+
+def collect_due(data: dict, hooks: list[Hook], entries: dict, selection: Selection,
+                additions: list[str] | None, root: Path) -> dict | None:
     """Advance every due hook and return what each one lists, or None when no hook is due.
 
     A hook is due when a multiple of its interval lies between its last
@@ -741,14 +885,25 @@ def collect_due(data: dict, hooks: list[Hook], current: dict[str, str], selectio
             gone[name] = selection.selects(tuple(name.split('/'))) and not (root / name).exists()
         return gone[name]
 
+    # The workspace bounds what any hook may add to the changed documents.
+    eligible = {name for name in entries if additions is None or matches(tuple(name.split('/')), additions)}
     listed = {}
     for hook in due:
         schedule = data['hooks'][hook.name]
         # Each hook selects by the count at which a path last changed, so a
         # path that a frequent hook already listed still reaches a rarer one.
         recent = sorted(p for p, turn in data['changes'].items() if schedule['since'] < turn <= turns)
-        listed[hook.name] = {'changed': [p for p in recent if p in current],
-                             'removed': [p for p in recent if p not in current and removed(p)]}
+        lists = {'changed': [p for p in recent if p in entries],
+                 'removed': [p for p in recent if p not in entries and removed(p)]}
+        if hook.expand == 'backlinks':
+            lists.update(add_backlinks(hook, schedule, lists['changed'], lists['removed'], entries, eligible,
+                                       lambda name: name in entries or removed(name)))
+        else:
+            schedule.update(deferred=[], oversized=[])
+        for key in ('deferred', 'oversized'):
+            if not schedule[key]:
+                del schedule[key]
+        listed[hook.name] = lists
         schedule['since'] = turns
     # Keep what some hook has yet to list. That includes paths a subagent
     # handed over, which carry the next count until their turn is counted.
@@ -910,13 +1065,16 @@ def handle(event: dict, args) -> dict | None:
             # Subagents that outlive their parent's turn are counted without a
             # turn of their own, so a turn without edits can reach a boundary.
             # Accumulated paths come from every session.
-            listed = collect_due(data, hooks, current, selection, root)
+            listed = collect_due(data, hooks, entries, selection, settings.additions, root)
             if listed is not None:
                 documents = {}
                 for name, lists in listed.items():
-                    for reason, names in lists.items():
-                        for document in names:
+                    for reason in ('changed', 'removed'):
+                        for document in lists[reason]:
                             documents.setdefault(document, {}).setdefault(name, []).append(reason)
+                    for reason in ('links_to', 'context_for'):
+                        for document, others in lists.get(reason, {}).items():
+                            documents.setdefault(document, {}).setdefault(name, []).append({reason: others})
                 paths = sorted(p for p in documents if p in current)
                 removed = sorted(p for p in documents if p not in current)
                 data['last_request'] = {'paths': paths, 'removed': removed, 'session_id': sid, 'turn_id': turn,
@@ -926,7 +1084,8 @@ def handle(event: dict, args) -> dict | None:
                     output = refinement_request(root, paths, removed, path, guidance)
                 elif documents:
                     # Hooks with nothing to list were due as well, but they add no instruction.
-                    included = [hook for hook in hooks if any(listed.get(hook.name, {}).values())]
+                    included = [hook for hook in hooks
+                                if any(listed.get(hook.name, {}).get(key) for key in ('changed', 'removed', 'links_to'))]
                     output = hooks_request(root, documents, included, path, settings.guidance)
         save_observation()
         return output
