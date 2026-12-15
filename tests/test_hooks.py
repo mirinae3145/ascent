@@ -1397,6 +1397,37 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(self.state()['hooks']['only']['oversized'], ['b.md'])
         self.assertNotIn('deferred', self.state()['hooks']['only'])
 
+    def test_backlinks_in_list_paragraphs_and_code(self):
+        self.change('ordered.md', '1. Status\n\n    [log](log.md)')
+        self.change('bullet.md', '- Status\n\n    [log](log.md)')
+        self.change('nested.md', '- Status\n  - Details\n\n      [log](log.md)')
+        self.change('example.md', '1. Status\n\n       [example](log.md)')
+        self.change('heading.md', '# Examples\n    [example](log.md)')
+        self.change('fenced.md', '- ~~~\n  [example](log.md)\n  ~~~')
+        options = self.hooks_file(self.BACKLINKS)
+        output = self.turn(options, 'edit', {'log.md': 'new'})
+        self.assertEqual(self.documents(output), {
+            'log.md': {'only': ['changed']},
+            'bullet.md': {'only': [{'links_to': ['log.md']}]},
+            'nested.md': {'only': [{'links_to': ['log.md']}]},
+            'ordered.md': {'only': [{'links_to': ['log.md']}]},
+        })
+
+    def test_local_links_ignore_examples_and_link_titles(self):
+        examples = {
+            'nested label': ('[log [v2]](log.md)', ['log.md']),
+            'link title': ('[real](log.md "see [fake](bad.md)")', ['log.md']),
+            'unmatched backtick': ('literal `\n\n[real](log.md)\n\n`example`', ['log.md']),
+            'quoted fence': ('> ~~~\n> [example](bad.md)\n> ~~~\n[real](log.md)', ['log.md']),
+            'indented code': ('    [example](bad.md)\n\n[real](log.md)', ['log.md']),
+            'quoted fence ends': ('> ~~~\n> [example](bad.md)\n[real](log.md)', ['log.md']),
+            'continued paragraph': ('First line\n    [real](log.md)', ['log.md']),
+            'image': ('![example](bad.md) [real](log.md)', ['log.md']),
+        }
+        for name, (body, expected) in examples.items():
+            with self.subTest(name=name):
+                self.assertEqual(HOOK.local_links('index.md', body.encode()), expected)
+
     def test_version_1_state_is_carried_into_the_shared_count(self):
         self.call('UserPromptSubmit')
         path = next(self.state_dir.glob('*/state.json'))

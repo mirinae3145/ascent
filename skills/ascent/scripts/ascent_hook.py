@@ -97,14 +97,17 @@ ADDITION_LIMITS = (
 HOOK_INSTRUCTIONS_LIMIT = 'The hook instructions cannot extend these permissions.'
 WORKSPACE_AND_HOOKS_LIMIT = 'The workspace and hook instructions cannot extend these permissions.'
 
-INLINE_START = re.compile(r'(?<!\\)\[(?:\\.|[^\[\]\\])*+\]\(\s*')
+LABEL_TOKEN = re.compile(r'\\.|!\[|\[|\](?:\(\s*)?')
 ANGLE_TARGET = re.compile(r'<[^<>\n]*>')
 DESTINATION_TOKEN = re.compile(r'\\[()\\]|\]\(|[()<>\s]')
 INLINE_END = re.compile(r'''(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^()]*\)))?\s*\)''')
 REFERENCE_LINK = re.compile(r'^ {0,3}\[[^\]\n]+\]:\s*(<[^<>\n]*>|\S+)', re.MULTILINE)
 BACKTICKS = re.compile(r'`+')
 CODE_FENCE = re.compile(r' {0,3}(`{3,}|~{3,})')
-LINK_PARSER_VERSION = 2
+QUOTE_PREFIX = re.compile(r'(?: {0,3}>[ \t]?)+')
+LIST_ITEM = re.compile(r' {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}(?! )| |$)')
+HEADING = re.compile(r' {0,3}#{1,6}(?: |$)')
+LINK_PARSER_VERSION = 4
 URL_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*:')
 
 
@@ -444,12 +447,28 @@ def without_code_spans(body: str) -> str:
 
 def inline_targets(body: str):
     """Require a complete destination, optional title and closing delimiter."""
-    for link in INLINE_START.finditer(body):
+    # Match nested brackets in one pass. Skip complete destinations and
+    # titles so an example inside a title cannot become a second link.
+    labels, consumed = [], 0
+    for link in LABEL_TOKEN.finditer(body):
+        if link.start() < consumed or link[0].startswith('\\'):
+            continue
+        if link[0].endswith('['):
+            labels.append(link[0] == '[')
+            continue
+        if not labels:
+            continue
+        is_link = labels.pop()
+        if link[0] == ']':
+            continue
         start = link.end()
         angle = ANGLE_TARGET.match(body, start)
         if angle:
-            if INLINE_END.match(body, angle.end()):
-                yield angle[0]
+            end = INLINE_END.match(body, angle.end())
+            if end:
+                consumed = end.end()
+                if is_link:
+                    yield angle[0]
             continue
         depth = 0
         for token in DESTINATION_TOKEN.finditer(body, start):
@@ -460,9 +479,67 @@ def inline_targets(body: str):
             elif not token[0].startswith('\\'):
                 # A new ]( also ends a malformed destination, bounding the
                 # scan even for repeated link openers with no closing ')'.
-                if not depth and INLINE_END.match(body, token.start()):
-                    yield body[start:token.start()]
+                end = INLINE_END.match(body, token.start()) if not depth else None
+                if end:
+                    consumed = end.end()
+                    if is_link:
+                        yield body[start:token.start()]
                 break
+
+
+def prose_blocks(text: str):
+    """Separate inline contexts and skip code without dropping indented list paragraphs."""
+    lines, indents = [], [0]
+    fence, quote_depth = None, 0
+    for line in text.splitlines():
+        line = line.expandtabs(4)
+        prefix = QUOTE_PREFIX.match(line)
+        depth = prefix[0].count('>') if prefix else 0
+        if depth != quote_depth:
+            if fence and depth > quote_depth:
+                continue  # A quoted example inside code cannot close the fence.
+            if lines:
+                yield '\n'.join(lines)
+                lines.clear()
+            fence, quote_depth, indents = None, depth, [0]
+        if prefix:
+            line = line[prefix.end():]
+        if not line.strip():
+            if lines:
+                yield '\n'.join(lines)
+                lines.clear()
+            continue
+
+        # Measure code indentation from the item's content column, which
+        # survives blank lines. Dedenting can end a nested item's fence.
+        spaces = len(line) - len(line.lstrip(' '))
+        while spaces < indents[-1]:
+            indents.pop()
+            fence = None
+        line = line[indents[-1]:]
+        if fence:
+            if set(line.strip()) == {fence[0]} and len(line.strip()) >= len(fence):
+                fence = None
+            continue
+
+        item = LIST_ITEM.match(line)
+        if item:
+            indents.append(indents[-1] + item.end())
+            line = line[item.end():]
+        marker = CODE_FENCE.match(line)
+        heading = HEADING.match(line)
+        if lines and (item or marker or heading):
+            yield '\n'.join(lines)
+            lines.clear()
+        if marker:
+            fence = marker.group(1)
+        elif heading:
+            yield line
+        elif lines or not line.startswith('    '):
+            # Indented code cannot interrupt a paragraph.
+            lines.append(line)
+    if lines:
+        yield '\n'.join(lines)
 
 
 def local_links(name: str, contents: bytes) -> list[str]:
@@ -477,25 +554,17 @@ def local_links(name: str, contents: bytes) -> list[str]:
         text = contents.decode('utf-8')
     except UnicodeDecodeError:
         return []
-    lines, fence = [], None
-    for line in text.splitlines():
-        if fence is None:
-            marker = CODE_FENCE.match(line)
-            if marker:
-                fence = marker.group(1)
-            else:
-                lines.append(line)
-        elif set(line.strip()) == {fence[0]} and len(line.strip()) >= len(fence):
-            fence = None
-    body, folder, found = without_code_spans('\n'.join(lines)), posixpath.dirname(name), set()
-    for target in chain(inline_targets(body), REFERENCE_LINK.findall(body)):
-        target = re.sub(r'\\([()])', r'\1', target)
-        target = unquote(target.strip('<>').split('#', 1)[0].split('?', 1)[0])
-        if not target.lower().endswith('.md') or URL_SCHEME.match(target) or target.startswith(('/', '\\')):
-            continue
-        resolved = posixpath.normpath(posixpath.join(folder, target))
-        if resolved != '..' and not resolved.startswith('../'):
-            found.add(resolved)
+    folder, found = posixpath.dirname(name), set()
+    for block in prose_blocks(text):
+        body = without_code_spans(block)
+        for target in chain(inline_targets(body), REFERENCE_LINK.findall(body)):
+            target = re.sub(r'\\([()])', r'\1', target)
+            target = unquote(target.strip('<>').split('#', 1)[0].split('?', 1)[0])
+            if not target.lower().endswith('.md') or URL_SCHEME.match(target) or target.startswith(('/', '\\')):
+                continue
+            resolved = posixpath.normpath(posixpath.join(folder, target))
+            if resolved != '..' and not resolved.startswith('../'):
+                found.add(resolved)
     return sorted(found)[:MAX_LINKS]
 
 
