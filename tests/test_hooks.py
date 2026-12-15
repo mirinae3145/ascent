@@ -1340,6 +1340,33 @@ class HooksTest(unittest.TestCase):
         self.assertIsNone(self.turn(options, 'reopen'))
         self.assertNotIn('deferred', self.state()['hooks']['only'])
 
+    def test_version_1_uncounted_handover_waits_for_the_parent(self):
+        options = self.hooks_file(self.BACKLINKS)
+        self.call('UserPromptSubmit', session='parent')
+        path = next(self.state_dir.glob('*/state.json'))
+        sessions = self.state()['sessions']
+        sessions['parent']['carried'] = ['child.md']
+        self.change('child.md')
+        path.write_text(json.dumps({'version': 1, 'workspace': str(self.workspace.resolve()), 'count': 0,
+                                    'pending': ['child.md'], 'sessions': sessions, 'agents': {}}))
+        other = self.turn(options, 'other', {'other.md': 'new'})
+        self.assertEqual(self.documents(other), {'other.md': {'only': ['changed']}})
+        self.assertEqual(self.diagnose(options)[1]['pending_paths'], ['child.md'])
+        parent = self.call('Stop', session='parent', interval=None, options=options)
+        self.assertEqual(self.documents(parent)['child.md'], {'only': ['changed']})
+        self.assertEqual(self.state()['turns'], 2)
+
+    def test_empty_due_hook_preserves_last_dispatched_request(self):
+        options = self.hooks_file(self.BACKLINKS)
+        self.turn(options, 'first', {'one.md': 'one'})
+        first = self.state()['last_request']
+        self.turns((), ['tmp'], interval=9)
+        (self.workspace / '.ascent.toml').write_text('[hook]\nexclude = ["tmp.md"]\n')
+        self.assertIsNone(self.turn(options, 'idle'))
+        report = self.diagnose(options)[1]
+        self.assertEqual(report['hooks']['only']['next_boundary'], 3)
+        self.assertEqual(self.state()['last_request'], first)
+
     def test_version_1_state_is_carried_into_the_shared_count(self):
         self.call('UserPromptSubmit')
         path = next(self.state_dir.glob('*/state.json'))

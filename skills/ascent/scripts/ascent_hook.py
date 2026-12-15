@@ -638,8 +638,8 @@ def upgrade_state(data: dict) -> None:
         raise ValueError('invalid workspace counter')
     if not isinstance(pending, list) or not all(isinstance(p, str) for p in pending):
         raise ValueError('invalid pending paths')
-    # A pending path without a counted turn was handed over by a subagent,
-    # and it is counted with a later turn.
+    # Keep pending paths without a matching session for the next change.
+    # read_state separates handovers once it has validated the sessions.
     data.update(version=2, turns=count, changes=dict.fromkeys(pending, max(count, 1)), hooks={}, upgraded=True)
 
 
@@ -652,7 +652,8 @@ def read_state(path: Path, root: Path) -> dict:
     data = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(data, dict) or data.get('version') not in (1, 2) or data.get('workspace') != str(root):
         raise ValueError('invalid workspace state identity')
-    if data['version'] == 1:
+    legacy = data['version'] == 1
+    if legacy:
         upgrade_state(data)
     if type(data.get('turns')) is not int or data['turns'] < 0:
         raise ValueError('invalid workspace counter')
@@ -681,6 +682,11 @@ def read_state(path: Path, root: Path) -> dict:
             raise ValueError('invalid session metadata')
         if 'carried' in session and (not isinstance(session['carried'], list) or not all(isinstance(p, str) for p in session['carried'])):
             raise ValueError('invalid carried paths')
+        # Version 1 also put open handovers in pending. Only a zero count
+        # guarantees there is no earlier counted change to the same path.
+        if legacy and not data['turns'] and not session['handled']:
+            for name in session.get('carried', []):
+                changes.pop(name, None)
     # Subagent snapshots were added later; state written before them has none.
     data.setdefault('agents', {})
     if not isinstance(data['agents'], dict):
@@ -1161,12 +1167,15 @@ def handle(event: dict, args) -> dict | None:
                             documents.setdefault(document, {}).setdefault(name, []).append({reason: others})
                 paths = sorted(p for p in documents if p in current)
                 removed = sorted(p for p in documents if p not in current)
+                if not documents:
+                    save_observation()
+                    return None
                 data['last_request'] = {'paths': paths, 'removed': removed, 'session_id': sid, 'turn_id': turn,
                                         'time': now, 'changed_turns': data['turns'], 'hooks': listed}
-                if single and documents:
+                if single:
                     guidance = with_user_instruction(settings.guidance, hooks, single)
                     output = refinement_request(root, paths, removed, path, guidance)
-                elif documents:
+                else:
                     # Hooks with nothing to list were due as well, but they add no instruction.
                     included = [hook for hook in hooks
                                 if any(listed.get(hook.name, {}).get(key)

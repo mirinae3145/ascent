@@ -332,7 +332,10 @@ State is stored and limited as follows:
 - **Pruning**: Session and subagent snapshots older than 30 days and excess inactive entries are pruned, as are the schedules of hooks unnamed for 30 days.
   The workspace count persists, and a changed path persists until every remaining hook has listed it.
 - **Earlier versions**: State from a version that reset its counter at each request is carried into the shared count at the next saved event.
-  Such a version cannot read the new state and skips its events, so remove the workspace's state folder before going back to one.
+  With a zero count, paths held by open turns wait for those turns.
+  With a positive count, the old pending list can also contain earlier changes to the same paths, so the hook retains them all.
+  Earlier versions cannot read the new state and skip their events.
+  Before returning to an earlier version, move the workspace's state folder aside.
 - **Size limits**: The observer refuses oversized snapshots (2 MiB per file, 16 MiB total, 2,000 selected files) rather than comparing a partial snapshot.
   It keeps at most 512 link targets for a document and 1,000 waiting pairs for a hook, and drops the rest.
 - **Request metadata**: Hooks adding backlinks in the same request share 4 MiB equally for their saved backlink lists.
@@ -377,13 +380,16 @@ python3 /absolute/ascent/skills/ascent/scripts/ascent_hook.py --diagnose /absolu
 This mode does not read event input, create state or lock files, change counters, or request continuation.
 Its JSON reports whether the workspace marker and configuration are valid, the include and exclude patterns in effect, selected document paths, and the state location.
 It also reports the shared count and pending paths, session counts, and the last dispatched request with what each hook listed.
-Its `guidance` field names the layers a request would use, joined by `+` from `default`, `workspace`, and `user`, such as `default+user`, without any instruction's text.
+A due hook with no paths advances its schedule.
+When no hook lists a document, the last dispatched request stays intact.
+
+The report's `guidance` field names the layers a request would use, joined by `+` from `default`, `workspace`, and `user`, such as `default+user`, without any instruction's text.
 It includes no document contents, hashes, prompts, or transcript data.
 
 Its `hooks` field describes each hook, and the single hook of a registration without a hooks file appears as `--interval`:
 
 - **Schedule**: `interval`, `since`, and `next_boundary`.
-  `since` is the count at the hook's last request, or the boundary a new hook started from.
+  `since` is the count when the hook last came due at a processed `Stop`, or the boundary a new hook started from.
   `next_boundary` is the count at which the hook is next due.
 - **Paths and instruction**: `pending_paths`, and whether the hook has an `instruction`.
   With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
