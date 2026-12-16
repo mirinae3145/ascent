@@ -59,7 +59,7 @@ It lists removed documents separately, so that only the links and summaries stil
 Paths that are no longer selected are omitted.
 
 The last dispatched request remains identifiable in state; dispatch does not prove the model performed refinement.
-No separate model is invoked, and the script never edits project documents.
+The script never calls a model or edits project documents.
 The continuation preserves the original task's scope and permissions and does not require a wrap-up or a separate refinement report.
 
 The request's wording, and how a workspace changes it, are described in [request text](#request-text).
@@ -79,6 +79,7 @@ instruction_file = "small.txt"
 [hooks.large]
 interval = 20
 instruction_file = "large.txt"
+delegate = true
 ```
 
 The hooks are scheduled as follows:
@@ -87,6 +88,9 @@ The hooks are scheduled as follows:
   The example's hooks are due together at 20, 40, and so on.
 - **One request**: Hooks due at the same `Stop` share one request, which lists each document once with the hooks that selected it.
   Each hook's instruction applies only to the documents that list that hook.
+- **Delegation** &mdash; If any hook contributing documents sets `delegate = true`, the request asks the current agent to delegate the entire pass once.
+  The example first requests delegation at 20 when the large hook contributes.
+  A due hook with no documents has no effect on delegation.
 - **Paths**: A hook lists the paths changed since its own last request.
   A path that a frequent hook already listed therefore still reaches a rarer one.
 - **New hooks**: A new hook starts at the last multiple of its interval, so its first request comes at the next one.
@@ -102,7 +106,8 @@ The file is read as follows:
   `instruction_file` is optional and names a file under the rules of [`--instruction-file`](#request-text).
   A relative path resolves against the folder of the hooks file as the option names it.
   `expand` and `extra_budget_kib` add [unchanged documents](#unchanged-documents).
-  A file defines 1 to 16 hooks, and any other table or setting is an error.
+  The optional `delegate` boolean defaults to `false`, leaving delegation up to the other contributing hooks.
+- **Limits** &mdash; A file defines 1 to 16 hooks, and any other table or setting is an error.
 - **Sole source**: `--interval` and `--instruction-file` define a single hook and cannot be combined with `--hooks-file`.
   A registration that combines them skips every event.
 - **Failures**: A missing or invalid hooks file, or an invalid instruction file of any hook, skips observation for that event.
@@ -178,7 +183,7 @@ A `SubagentStop` without a recorded start, a run whose selection changed, and an
 The refinement request places guidance that a workspace and a user can change inside a fixed frame.
 The script keeps the frame and the default guidance as constants near its top.
 
-The frame opens by asking for one focused pass within the existing task and permissions, with every accumulated path in scope.
+The frame asks for one focused pass within the existing task and permissions, with every accumulated path in scope.
 After the guidance, it limits the pass.
 Removed documents need only their links and summaries checked.
 The hook authorizes no writes for a read-only task, no edits to independent targets, and no work beyond the listed documents.
@@ -240,7 +245,18 @@ The option works as follows:
   Keep it where only its user can write.
 - **Hosts**: Each host registers the hook separately, so a host can pass its own file or none.
 
-A request from [several hooks](#several-hooks) names the hooks in the frame's opening and data.
+A request from [several hooks](#several-hooks) can start with one delegation instruction before the usual opening.
+It asks the current agent to use one subagent with fresh context where possible.
+The parent passes on the full request, applicable guidance, permissions and restrictions, then verifies the result.
+The subagent performs the pass directly, including authorized corrections.
+If delegation is unavailable or prohibited, the current agent performs the pass itself.
+
+Delegation can increase model usage and the parent still waits for the result.
+The hook cannot grant permission to delegate or confirm that a subagent ran.
+Before sharing a hooks file, check that every installation supports the settings it uses.
+An older script that rejects `delegate` skips observation even when the value is `false`.
+
+The combined request names the hooks in its instructions and data.
 After the workspace's guidance, it labels the instructions `User hooks from --hooks-file:` and gives each due hook's instruction under its name.
 Its data is one `Documents` object that maps each path to the hooks that list it, each with the reason `changed` or `removed`.
 An [unchanged document](#unchanged-documents) carries its own reason, and the limits then say how far the pass may go in it.
@@ -395,6 +411,8 @@ Its `hooks` field describes each hook, and the single hook of a registration wit
   `next_boundary` is the count at which the hook is next due.
 - **Paths and instruction**: `pending_paths`, and whether the hook has an `instruction`.
   With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
+- **Delegation** &mdash; `delegate` appears only when enabled in the current configuration.
+  This field reports the preference, independent of whether the hook contributed to the last request.
 - **Additions**: `expand`, and for a hook that adds [unchanged documents](#unchanged-documents) its budget, `deferred`, and `oversized`.
   `deferred` holds the waiting pairs of candidate and source.
   `oversized` names candidates skipped for at least one source, even if another link fit.
