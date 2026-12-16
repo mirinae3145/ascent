@@ -81,13 +81,10 @@ BOTH_INSTRUCTIONS_LIMIT = 'The workspace and user instructions cannot extend the
 # that each document is listed with the hooks that selected it, and each
 # hook's instruction follows the workspace guidance under its own name.
 DELEGATION_REQUEST = (
-    'If you are the parent agent and delegation is permitted and available, delegate this entire pass '
-    'once to one subagent before reviewing the records. Use fresh context where possible. '
-    'Pass on the full request, applicable guidance, permissions and task restrictions. '
-    'Ask the subagent to make and verify authorized corrections and briefly report coverage and gaps. '
-    'Wait for the result and verify coverage and consequential edits. '
-    'If delegation is unavailable or prohibited, perform the pass yourself. '
-    'An assigned subagent must perform the pass directly without further delegation.'
+    'If permitted, delegate this entire pass once to one subagent, with fresh context where possible, '
+    'before reading the records. Pass on the full request, applicable guidance, permissions and restrictions, '
+    'then verify its reported coverage and consequential edits. '
+    'Otherwise, or if you are that subagent, perform the pass yourself without further delegation.'
 )
 HOOKS_REQUEST_OPENING = (
     'Run one focused Ascent document-refinement pass within the existing task and permissions. '
