@@ -305,12 +305,13 @@ Choose the list as follows:
 ### Reusing document hashes
 
 Opening every document at every event can delay a turn on network storage.
-The hook still lists selected files on each event so that it detects additions and removals.
-For each path it reuses the last SHA-256 hash if the byte count and modification time in nanoseconds both match.
-It reads new or changed files with up to eight workers.
+For each path the hook reuses the last SHA-256 hash if the byte count and modification time in nanoseconds both match.
 A timestamp change alone triggers a read but only a different hash counts as a content change.
-
 The same read yields the document's links to other Markdown files, which the cache keeps for [unchanged documents](#unchanged-documents).
+
+The hook still lists selected files on each event so that it detects additions and removals.
+Even when every hash matches, listing many directories in sequence can exceed the host's timeout on network storage.
+Up to eight workers share the work of listing directories and reading new or changed files.
 
 An edit that preserves both size and modification time can go undetected, including on filesystems that round timestamps.
 A cache hit also skips checking whether the file can still be opened.
