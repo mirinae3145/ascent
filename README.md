@@ -40,11 +40,12 @@ The [Git publishing guide](skills/ascent/references/publishing.md) covers the ma
 
 [The Codex and Claude Code hook](skills/ascent/references/hooks.md) detects changes to selected project documents and requests one focused refinement pass every N changed turns.
 The default is five; it is configurable.
-It uses the same model already working on the task and preserves existing permissions.
+By default the current agent performs the pass within the task's existing permissions.
 No additional model, service, or network dependency is required.
 
 A user can define several hooks with their own intervals and instructions.
 A hook can also add unchanged documents that link to the changed ones.
+Set `delegate = true` on a hook to request one subagent for the combined pass when permitted and available.
 
 The hook recognizes `.ascent.toml` in the event's current directory and validates its TOML before observation.
 It supports a symbolic workspace entry, skips independent targets and symbolic document links, and stores file hashes and a workspace counter outside the workspace.

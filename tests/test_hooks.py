@@ -1237,6 +1237,57 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(state['last_request']['hooks']['small'], {'changed': ['c.md', 'd.md'], 'removed': []})
         self.assertEqual(self.diagnose(options)[1]['guidance'], 'default+user')
 
+    def test_delegation_applies_once_to_the_combined_pass(self):
+        options = self.hooks_file('[hooks.local]\ninterval = 1\ndelegate = false\n'
+                                  '[hooks.review]\ninterval = 2\ndelegate = true\n'
+                                  'expand = "backlinks"\nextra_budget_kib = 1\n'
+                                  '[hooks.audit]\ninterval = 4\ndelegate = true\n')
+        self.linked_records()
+        first = self.turn(options, 'a', {'docs/log.md': 'second'})
+        self.assertTrue(first['reason'].startswith(HOOK.HOOKS_REQUEST_OPENING))
+        second, third, fourth = self.turns(options, ['b', 'c', 'd'])
+        self.assertTrue(third['reason'].startswith(HOOK.HOOKS_REQUEST_OPENING))
+        for output in (second, fourth):
+            self.assertIn('delegate this entire pass once to one subagent', output['reason'])
+            self.assertIn('without further delegation', output['reason'])
+            self.assertTrue(output['reason'].startswith(HOOK.DELEGATION_REQUEST + ' ' + HOOK.HOOKS_REQUEST_OPENING))
+            self.assertEqual(output['reason'].count(HOOK.DELEGATION_REQUEST), 1)
+            self.assertIn(HOOK.REQUEST_LIMITS, output['reason'])
+        self.assertIn(HOOK.ADDITION_LIMITS, second['reason'])
+        self.assertEqual(self.documents(second)['README.md'], {'review': [{'links_to': ['docs/log.md']}]})
+        self.assertEqual(set(self.documents(fourth)['d.md']), {'local', 'review', 'audit'})
+        self.assertIsNone(self.call('Stop', 'd', interval=None, options=options))
+        report = self.diagnose(options)[1]
+        self.assertTrue(report['hooks']['review']['delegate'])
+        self.assertEqual(report['changed_turns'], 4)
+
+    def test_empty_due_hook_cannot_delegate_another_hooks_records(self):
+        options = self.hooks_file('[hooks.local]\ninterval = 2\n[hooks.review]\ninterval = 1\ndelegate = true\n')
+        self.turn(options, 'first', {'one.md': 'one'})
+        # A second registration advances the shared count with a path
+        # excluded before the next dispatch. Only local still has work.
+        self.turns((), ['tmp'], interval=9)
+        (self.workspace / '.ascent.toml').write_text('[hook]\nexclude = ["tmp.md"]\n')
+        output = self.turn(options, 'idle')
+        self.assertEqual(self.documents(output), {'one.md': {'local': ['changed']}})
+        self.assertNotIn(HOOK.DELEGATION_REQUEST, output['reason'])
+        self.assertEqual(self.diagnose(options)[1]['hooks']['review']['next_boundary'], 3)
+
+    def test_delegation_on_claude_removal_keeps_instructions_and_limits(self):
+        (self.workspace / '.ascent.toml').write_text('[hook]\ninstruction = "Keep dates."\n')
+        options = self.hooks_file('[hooks.check]\ninterval = 1\ndelegate = true\ninstruction_file = "check.txt"\n',
+                                  check='Verify summaries.')
+        gone = self.change('gone.md')
+        event = {'session_id': 'claude', 'prompt_id': 'one', 'cwd': str(self.workspace)}
+        self.raw(json.dumps(dict(event, hook_event_name='UserPromptSubmit')), None, options)
+        gone.unlink()
+        output = self.raw(json.dumps(dict(event, hook_event_name='Stop')), None, options)
+        self.assertTrue(output['reason'].startswith(HOOK.DELEGATION_REQUEST))
+        self.assertIn('Keep dates.', output['reason'])
+        self.assertIn('Verify summaries.', output['reason'])
+        self.assertIn(HOOK.WORKSPACE_AND_HOOKS_LIMIT, output['reason'])
+        self.assertEqual(self.documents(output), {'gone.md': {'check': ['removed']}})
+
     def test_hooks_list_removed_documents_and_follow_the_workspace_instruction(self):
         (self.workspace / '.ascent.toml').write_text('[hook]\ninstruction = "Keep a dated changelog."\n')
         gone = self.change('gone.md')
@@ -1490,6 +1541,8 @@ class HooksTest(unittest.TestCase):
                 ''.join(f'[hooks.h{n}]\ninterval = 1\n' for n in range(HOOK.MAX_HOOKS + 1)))),
             ('bad name', 'ValueError', lambda: self.hooks_file('[hooks."--interval"]\ninterval = 1\n')),
             ('unknown setting', 'ValueError', lambda: self.hooks_file('[hooks.only]\ninterval = 1\nintervals = 2\n')),
+            ('integer delegate', 'ValueError', lambda: self.hooks_file('[hooks.only]\ninterval = 1\ndelegate = 1\n')),
+            ('string delegate', 'ValueError', lambda: self.hooks_file('[hooks.only]\ninterval = 1\ndelegate = "true"\n')),
             ('no interval', 'ValueError', lambda: self.hooks_file('[hooks.only]\n')),
             ('zero interval', 'ValueError', lambda: self.hooks_file('[hooks.only]\ninterval = 0\n')),
             ('boolean interval', 'ValueError', lambda: self.hooks_file('[hooks.only]\ninterval = true\n')),
