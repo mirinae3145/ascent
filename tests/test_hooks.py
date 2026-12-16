@@ -640,6 +640,97 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(self.count(), 1)
         self.assertEqual(self.pending(), [note.name])
 
+    def test_cached_snapshot_lists_sibling_directories_concurrently(self):
+        self.change('docs/left/one.md')
+        self.change('docs/right/two.md')
+        self.call('UserPromptSubmit')
+        before = {p: p.read_bytes() for p in self.state_dir.rglob('*.json')}
+        original = os.scandir
+        barrier = Barrier(2, timeout=3)
+
+        def scan(path):
+            if Path(path).name in ('left', 'right'):
+                barrier.wait()
+                if Path(path).name == 'right':
+                    raise PermissionError
+            return original(path)
+
+        event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        with patch.object(os, 'scandir', scan), self.assertRaises(PermissionError):
+            HOOK.handle(event, args)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.state_dir.rglob('*.json')})
+        self.change('docs/left/deeper/new.md')
+        (self.workspace / 'docs/right/two.md').unlink()
+        self.call('Stop')
+        self.assertEqual(self.pending(), ['docs/left/deeper/new.md', 'docs/right/two.md'])
+
+    def test_cached_snapshot_takes_metadata_in_sibling_directories_concurrently(self):
+        self.change('docs/left/one.md')
+        self.change('docs/right/two.md')
+        self.call('UserPromptSubmit')
+        original = Path.lstat
+        barrier = Barrier(2, timeout=3)
+
+        def lstat(path):
+            if path.name in ('one.md', 'two.md'):
+                barrier.wait()
+            return original(path)
+
+        event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        with patch.object(Path, 'lstat', lstat):
+            HOOK.handle(event, args)
+        self.assertFalse(barrier.broken)
+        self.assertEqual(self.count(), 0)
+
+    def test_directory_replaced_by_link_after_listing_preserves_state_and_cache(self):
+        self.change('docs/kept/one.md')
+        self.change('docs/moved/two.md')
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (outside / 'three.md').write_text('target', encoding='utf-8')
+        link = self.base / 'link'
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest('symbolic links unavailable')
+        self.call('UserPromptSubmit')
+        before = {p: p.read_bytes() for p in self.state_dir.rglob('*.json')}
+        original = os.scandir
+        moved = self.workspace / 'docs/moved'
+
+        class ReplacedAfterListing:
+            """Stand in for os.scandir: a link replaces the listed directory before it is opened."""
+            def __init__(self, path):
+                with original(path) as entries:
+                    self.listed = iter(list(entries))
+                moved.rename(outside / 'moved')
+                link.rename(moved)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *error):
+                return False
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return next(self.listed)
+
+        def scan(path):
+            return ReplacedAfterListing(path) if Path(path).name == 'docs' else original(path)
+
+        event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        with patch.object(os, 'scandir', scan), self.assertRaises(ValueError):
+            HOOK.handle(event, args)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.state_dir.rglob('*.json')})
+        self.call('Stop')
+        self.assertEqual(self.pending(), ['docs/moved/two.md'])
+
     def test_failed_parallel_read_preserves_state_and_cache(self):
         self.call('UserPromptSubmit')
         before = {p: p.read_bytes() for p in self.state_dir.rglob('*.json')}

@@ -370,7 +370,7 @@ def descendant_patterns(parts, patterns):
     return patterns
 
 
-def selected_documents(root: Path, selection: Selection):
+def selected_documents(root: Path, selection: Selection, pool: ThreadPoolExecutor):
     exclude = {tuple(p.split('/')) for p in selection.exclude}
     include = {tuple(p.split('/')) for p in selection.include} - exclude
     if not include:
@@ -382,35 +382,60 @@ def selected_documents(root: Path, selection: Selection):
         return any(not any(match_parts(candidate, pattern, segment_covered) for pattern in excluded)
                    for candidate in candidates)
 
-    count = total = 0
-
-    def directory_error(error):
-        # An unreadable directory is unavailable evidence, not mass deletion.
-        raise error
-    for directory, dirs, files in os.walk(root, followlinks=False, onerror=directory_error):
-        parent = Path(directory)
-        # Prune before os.walk opens child directories: an unrelated tree must
-        # neither consume traversal time nor make selected evidence unavailable.
-        dirs[:] = sorted(
-            d for d in dirs
-            if not d.startswith('.') and d not in SKIP_DIRS and not (parent / d).is_symlink()
-            and may_select_below((parent / d).relative_to(root).parts)
-        )
-        for name in sorted(files):
+    def scan(parent):
+        # Recheck queued directories before opening them. A replacement must
+        # neither redirect a scan into a target nor look like mass deletion.
+        if parent != root and not stat.S_ISDIR(parent.lstat().st_mode):
+            raise ValueError('directory changed during snapshot')
+        dirs, names = [], []
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                name = entry.name
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if not name.startswith('.') and name not in SKIP_DIRS:
+                        child = parent / name
+                        if may_select_below(child.relative_to(root).parts):
+                            dirs.append(child)
+                elif name not in SKIP_FILES and Path(name).suffix.lower() == '.md':
+                    names.append(name)
+        # Take metadata in the worker too: one request per selected document
+        # adds up on network storage when the coordinator makes them in turn.
+        documents = []
+        for name in sorted(names):
             path = parent / name
-            if name in SKIP_FILES or path.suffix.lower() != '.md':
-                continue
             relative = path.relative_to(root)
             if not selection.selects(relative.parts):
                 continue
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 continue
+            # The coordinator enforces the limits. A directory that exceeds
+            # the file count alone stops here, so each scan stays bounded.
+            if len(documents) >= MAX_FILES:
+                raise ValueError('selected document snapshot exceeds limits')
+            documents.append((relative.as_posix(), path, info))
+        return sorted(dirs), documents
+
+    # Only the coordinator waits on futures. Bound outstanding listings even
+    # in wide trees, and propagate any scan error before committing a snapshot.
+    count = total = 0
+    waiting, pending = deque([root]), deque()
+    while waiting or pending:
+        while waiting and len(pending) < READ_WORKERS:
+            try:
+                pending.append(pool.submit(scan, waiting.popleft()))
+            except RuntimeError as error:
+                raise OSError('directory reader unavailable') from error
+        dirs, documents = pending.popleft().result()
+        waiting.extend(dirs)
+        for name, path, info in documents:
             if info.st_size > MAX_FILE or total + info.st_size > MAX_TOTAL or count >= MAX_FILES:
                 raise ValueError('selected document snapshot exceeds limits')
             count += 1
             total += info.st_size
-            yield relative.as_posix(), path, info
+            yield name, path, info
 
 
 def read_cache(path: Path) -> dict:
@@ -633,7 +658,7 @@ def snapshot(root: Path, selection: Selection, cache: dict | None = None) -> dic
         result[name] = future.result()
 
     with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
-        for name, path, info in selected_documents(root, selection):
+        for name, path, info in selected_documents(root, selection, pool):
             cached = cached_entry(cache.get(name), info) if cache else None
             if cached is not None:
                 result[name] = cached
