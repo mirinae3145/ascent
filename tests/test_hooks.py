@@ -665,6 +665,25 @@ class HooksTest(unittest.TestCase):
         self.call('Stop')
         self.assertEqual(self.pending(), ['docs/left/deeper/new.md', 'docs/right/two.md'])
 
+    def test_cached_snapshot_takes_metadata_in_sibling_directories_concurrently(self):
+        self.change('docs/left/one.md')
+        self.change('docs/right/two.md')
+        self.call('UserPromptSubmit')
+        original = Path.lstat
+        barrier = Barrier(2, timeout=3)
+
+        def lstat(path):
+            if path.name in ('one.md', 'two.md'):
+                barrier.wait()
+            return original(path)
+
+        event = dict(cwd=str(self.workspace), session_id='s1', turn_id='t1', hook_event_name='Stop')
+        args = SimpleNamespace(state_dir=self.state_dir, include=None, interval=5)
+        with patch.object(Path, 'lstat', lstat):
+            HOOK.handle(event, args)
+        self.assertFalse(barrier.broken)
+        self.assertEqual(self.count(), 0)
+
     def test_directory_replaced_by_link_after_listing_preserves_state_and_cache(self):
         self.change('docs/kept/one.md')
         self.change('docs/moved/two.md')

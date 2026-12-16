@@ -377,7 +377,7 @@ def selected_documents(root: Path, selection: Selection, pool: ThreadPoolExecuto
         # neither redirect a scan into a target nor look like mass deletion.
         if parent != root and not stat.S_ISDIR(parent.lstat().st_mode):
             raise ValueError('directory changed during snapshot')
-        dirs, files = [], []
+        dirs, names = [], []
         with os.scandir(parent) as entries:
             for entry in entries:
                 name = entry.name
@@ -389,24 +389,11 @@ def selected_documents(root: Path, selection: Selection, pool: ThreadPoolExecuto
                         if may_select_below(child.relative_to(root).parts):
                             dirs.append(child)
                 elif name not in SKIP_FILES and Path(name).suffix.lower() == '.md':
-                    files.append(name)
-        return sorted(dirs), sorted(files)
-
-    # Only the coordinator waits on futures. Bound outstanding listings even
-    # in wide trees, and propagate any scan error before committing a snapshot.
-    count = total = 0
-    waiting, pending = deque([root]), deque()
-    while waiting or pending:
-        while waiting and len(pending) < READ_WORKERS:
-            parent = waiting.popleft()
-            try:
-                pending.append((parent, pool.submit(scan, parent)))
-            except RuntimeError as error:
-                raise OSError('directory reader unavailable') from error
-        parent, future = pending.popleft()
-        dirs, files = future.result()
-        waiting.extend(dirs)
-        for name in files:
+                    names.append(name)
+        # Take metadata in the worker too: one request per selected document
+        # adds up on network storage when the coordinator makes them in turn.
+        documents = []
+        for name in sorted(names):
             path = parent / name
             relative = path.relative_to(root)
             if not selection.selects(relative.parts):
@@ -414,11 +401,31 @@ def selected_documents(root: Path, selection: Selection, pool: ThreadPoolExecuto
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 continue
+            # The coordinator enforces the limits. A directory that exceeds
+            # the file count alone stops here, so each scan stays bounded.
+            if len(documents) >= MAX_FILES:
+                raise ValueError('selected document snapshot exceeds limits')
+            documents.append((relative.as_posix(), path, info))
+        return sorted(dirs), documents
+
+    # Only the coordinator waits on futures. Bound outstanding listings even
+    # in wide trees, and propagate any scan error before committing a snapshot.
+    count = total = 0
+    waiting, pending = deque([root]), deque()
+    while waiting or pending:
+        while waiting and len(pending) < READ_WORKERS:
+            try:
+                pending.append(pool.submit(scan, waiting.popleft()))
+            except RuntimeError as error:
+                raise OSError('directory reader unavailable') from error
+        dirs, documents = pending.popleft().result()
+        waiting.extend(dirs)
+        for name, path, info in documents:
             if info.st_size > MAX_FILE or total + info.st_size > MAX_TOTAL or count >= MAX_FILES:
                 raise ValueError('selected document snapshot exceeds limits')
             count += 1
             total += info.st_size
-            yield relative.as_posix(), path, info
+            yield name, path, info
 
 
 def read_cache(path: Path) -> dict:
