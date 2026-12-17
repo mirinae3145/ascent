@@ -129,6 +129,7 @@ Keep reusable project knowledge canonical, and distinguish these record roles:
   Validation records retain the behaviors checked, results, limitations, and necessary reproduction conditions.
 - **Consequential decisions**: Retain what was chosen and why, with material alternatives or trade-offs, scope, constraints, and reconsideration conditions when relevant.
   Make the current status and any superseding decision explicit while preserving the earlier rationale.
+  If the workspace has no established format for these records, Ascent recommends [Markdown Architectural Decision Records (MADR)](https://adr.github.io/madr/).
 
 These roles may be separate sections in one file or separate documents.
 Link their canonical locations instead of repeating detailed accounts in each one.
