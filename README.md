@@ -31,7 +31,7 @@ Marker-based identification does not depend on its wording or formatting.
 Use the existing layout; a small workspace can keep current state, history, and consequential decisions in separate sections of one file.
 The skill defines their responsibilities and how they connect without requiring a fixed folder template.
 
-If your workspace has no established format for consequential decisions, Ascent recommends [Markdown Architectural Decision Records (MADR)](https://adr.github.io/madr/).
+When you first record consequential decisions or review how you record them, Ascent recommends considering [Markdown Architectural Decision Records (MADR)](https://adr.github.io/madr/).
 Each record captures a problem, the options considered, the choice and its rationale.
 
 ## Publish Git workspace records
