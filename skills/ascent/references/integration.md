@@ -15,9 +15,10 @@ If the skill is unavailable or ordinary work does not select it, report that unr
 
 ## Preserve the right responsibilities
 
-Keep reusable workspace concepts and record-maintenance principles in the Ascent skill.
-Keep instruction precedence, domain-specific guidance selection, personal workspace-location and installation preferences, and machine bindings in their existing personal or environment sources.
-Keep project-specific scope and target relationships in the workspace, and target-owned guidance in each target.
+- Keep reusable workspace concepts and record-maintenance principles in the Ascent skill.
+- Keep instruction precedence, domain-specific guidance selection, personal workspace-location and installation preferences, and machine bindings in their existing personal or environment sources.
+- Keep project-specific scope and target relationships in the workspace, and target-owned guidance in each target.
+
 Replace duplicated general workflow prose only after the installed skill and its entry path are available; do not discard unique local requirements during that consolidation.
 Existing project records remain in place and do not need a new template or directory layout.
 

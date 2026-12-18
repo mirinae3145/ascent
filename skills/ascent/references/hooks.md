@@ -113,7 +113,7 @@ The hooks are scheduled as follows:
   The example's hooks are due together at 20, 40, and so on.
 - **One request**: Hooks due at the same `Stop` share one request, which lists each document once with the hooks that selected it.
   Each hook's instruction applies only to the documents that list that hook.
-- **Delegation** &mdash; If any hook contributing documents sets `delegate = true`, the request asks the current agent to delegate the entire pass once.
+- **Delegation**: If any hook contributing documents sets `delegate = true`, the request asks the current agent to delegate the entire pass once.
   The example first requests delegation at 20 when the large hook contributes.
   A due hook with no documents has no effect on delegation.
 - **Paths**: A hook lists the paths changed since its own last request.
@@ -132,7 +132,7 @@ The file is read as follows:
   A relative path resolves against the folder of the hooks file as the option names it.
   `expand` and `extra_budget_kib` add [unchanged documents](#unchanged-documents).
   The optional `delegate` boolean defaults to `false`, leaving delegation up to the other contributing hooks.
-- **Limits** &mdash; A file defines 1 to 16 hooks, and any other table or setting is an error.
+- **Limits**: A file defines 1 to 16 hooks, and any other table or setting is an error.
 - **Sole source**: `--interval` and `--instruction-file` define a single hook and cannot be combined with `--hooks-file`.
   A registration that combines them skips every event.
 - **Failures**: A missing or invalid hooks file, or an invalid instruction file of any hook, skips observation for that event.
@@ -423,7 +423,7 @@ Its `hooks` field describes each hook, and the single hook of a registration wit
   `next_boundary` is the count at which the hook is next due.
 - **Paths and instruction**: `pending_paths`, and whether the hook has an `instruction`.
   With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
-- **Delegation** &mdash; `delegate` appears only when enabled in the current configuration.
+- **Delegation**: `delegate` appears only when enabled in the current configuration.
   This field reports the preference, independent of whether the hook contributed to the last request.
 - **Additions**: `expand`, and for a hook that adds [unchanged documents](#unchanged-documents) its budget, `deferred`, and `oversized`.
   `deferred` holds the waiting pairs of candidate and source.

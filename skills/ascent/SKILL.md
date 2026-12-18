@@ -60,6 +60,7 @@ Use the existing layout.
 A common arrangement has a README and `targets/` links to independent work targets.
 Project records stay in README sections until separate documents are useful.
 Do not create empty folders or impose a fixed record schema.
+
 Declare in the README any folder that preserves material as received, such as user-provided originals, so that later edits leave its contents unchanged.
 When the marker lists `hook.include`, add each new record location to it and keep preserved folders out, as [the hook guide](references/hooks.md#choosing-a-workspace-list) describes.
 
@@ -106,11 +107,11 @@ Neither this workflow nor the workspace records replace global instructions, the
 
 ### Work with targets
 
-Resolve each target's actual location through the workspace's links and follow the target's applicable guidance.
-Create additional checkouts and worktrees of target repositories outside the workspace directory; link to them from the workspace when needed.
-Keep target-specific commands, code, tests, reusable usage guidance, and source history in the responsible target.
-Keep project-wide objectives, cross-target reasoning, and coordination in the workspace, with links to target-owned material.
-A broken link is an unresolved location or access issue, not a reason to reconstruct the target from a summary.
+- Resolve each target's actual location through the workspace's links and follow the target's applicable guidance.
+- Create additional checkouts and worktrees of target repositories outside the workspace directory; link to them from the workspace when needed.
+- Keep target-specific commands, code, tests, reusable usage guidance, and source history in the responsible target.
+- Keep project-wide objectives, cross-target reasoning, and coordination in the workspace, with links to target-owned material.
+- A broken link is an unresolved location or access issue, not a reason to reconstruct the target from a summary.
 
 ## Maintain knowledge and continuity
 

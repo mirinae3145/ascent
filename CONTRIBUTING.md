@@ -5,17 +5,17 @@ It covers the scope and placement of content, the hook's constraints, the checks
 
 ## Scope and placement
 
-Keep Ascent's reusable workspace concepts independent of personal instruction hierarchies, machine paths, installation managers, and domain-specific research or development policies.
-The canonical workflow is `skills/ascent/SKILL.md`; optional hook mechanics belong in its linked hook guide.
-Keep the skill self-contained when installed independently of this repository.
-Keep generated indexes, caches, runtime state, and installation-specific records out of tracked source.
+- Keep Ascent's reusable workspace concepts independent of personal instruction hierarchies, machine paths, installation managers, and domain-specific research or development policies.
+- The canonical workflow is `skills/ascent/SKILL.md`; optional hook mechanics belong in its linked hook guide.
+- Keep the skill self-contained when installed independently of this repository.
+- Keep generated indexes, caches, runtime state, and installation-specific records out of tracked source.
 
 ## Hook constraints
 
-The hook only observes bounded, selected project documents and returns host-compatible continuation requests.
-It must not write workspace documents, follow target links, call a model service, modify trust settings, or infer task completion from an event.
-Changes to counters and pending file sets must remain safe under concurrent sessions and repeated events.
-Retain the distinction between requesting refinement and verifying that it was performed.
+- The hook only observes bounded, selected project documents and returns host-compatible continuation requests.
+- The hook must not write workspace documents, follow target links, call a model service, modify trust settings, or infer task completion from an event.
+- Changes to counters and pending file sets must remain safe under concurrent sessions and repeated events.
+- Retain the distinction between requesting refinement and verifying that it was performed.
 
 ## Checks
 
