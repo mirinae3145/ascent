@@ -57,7 +57,7 @@ Read the hook guide for document scope, registration, native trust, and limitati
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and implementation boundaries.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the requirements on changes, including scope and placement, hook constraints, checks, and the Markdown and licensing procedures.
 The implementation uses Python 3.11 or later and the standard library.
 This repository was created with AI assistance; review the skill and hook before using them.
 

@@ -1,6 +1,8 @@
 # Document refinement hook
 
 Read this when installing, configuring, or troubleshooting the optional hook.
+This guide covers the hook's behavior and the content and schedules of its requests.
+It also covers the documents the hook selects, the state it keeps, and its setup and verification.
 The implementation is [scripts/ascent_hook.py](../scripts/ascent_hook.py), requiring Python 3.11+ with no third-party packages.
 It accepts the command-hook contracts of [Codex](https://learn.chatgpt.com/docs/hooks) and [Claude Code](https://code.claude.com/docs/en/hooks).
 
