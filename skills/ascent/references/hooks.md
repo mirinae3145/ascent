@@ -8,7 +8,6 @@ It accepts the command-hook contracts of [Codex](https://learn.chatgpt.com/docs/
 
 The hook reads paired events, recognizes only marked workspaces, and counts turns and subagent runs that changed selected documents.
 It requests refinement at set intervals and never edits documents itself.
-A user can define several hooks, and a hook can add unchanged documents that link to the changed ones.
 
 ### Events and failures
 
@@ -64,6 +63,32 @@ The continuation preserves the original task's scope and permissions and does no
 
 The request's wording, and how a workspace changes it, are described in [request text](#request-text).
 A user can schedule requests at several intervals, each with its own instruction, as [several hooks](#several-hooks) describes.
+
+### Subagent runs
+
+A subagent emits `SubagentStart` and `SubagentStop` instead of turn events, and a background subagent can keep editing after its parent's `Stop`.
+Without the subagent events, such edits fall into the next turn's baseline and are never counted.
+Each subagent run is observed as follows:
+
+1. On `SubagentStart`, snapshot selected documents for that `agent_id`; a repeated start keeps the first snapshot.
+1. On the parent's `Stop`, unless its selection changed, a running subagent's snapshot moves to that `Stop`'s snapshot.
+   The turn also counts the subagent's edits made before the turn's baseline, so each edit is counted once.
+1. On `SubagentStop`, compare with that snapshot and add the changed paths to the pending set.
+   If the parent's turn is still open, its `Stop` counts the run once together with that turn.
+   Otherwise the run counts as one changed turn.
+1. When a run brings the count to a hook's boundary, the request waits for the next `Stop` of an observed turn in the workspace.
+   That `Stop` returns it even if its turn changed nothing.
+   A block decision on `SubagentStop` would keep the subagent running instead of reaching the parent.
+
+A turn handed a run's paths but ending without `Stop`, such as an interrupted one, passes the count on to the session's next turn.
+A turn whose own selection changed still counts the runs handed to it.
+A `SubagentStop` without a recorded start, a run whose selection changed, and an unchanged run are not counted.
+
+## Request content and schedules
+
+A request need not follow a single schedule or the default guidance.
+A user can define several hooks, and a hook can add unchanged documents that link to the changed ones.
+A workspace and a user can also change the guidance that a request carries inside its fixed frame.
 
 ### Several hooks
 
@@ -157,26 +182,6 @@ The request gives each addition's reason in place of `changed`.
 `context_for` marks a returned source as evidence for the documents it names, without authorizing edits to it.
 If that hook also lists `links_to` for the same document, check only the claims about those targets.
 A link only names a candidate, so the pass decides whether the document's text depends on the change.
-
-### Subagent runs
-
-A subagent emits `SubagentStart` and `SubagentStop` instead of turn events, and a background subagent can keep editing after its parent's `Stop`.
-Without the subagent events, such edits fall into the next turn's baseline and are never counted.
-Each subagent run is observed as follows:
-
-1. On `SubagentStart`, snapshot selected documents for that `agent_id`; a repeated start keeps the first snapshot.
-1. On the parent's `Stop`, unless its selection changed, a running subagent's snapshot moves to that `Stop`'s snapshot.
-   The turn also counts the subagent's edits made before the turn's baseline, so each edit is counted once.
-1. On `SubagentStop`, compare with that snapshot and add the changed paths to the pending set.
-   If the parent's turn is still open, its `Stop` counts the run once together with that turn.
-   Otherwise the run counts as one changed turn.
-1. When a run brings the count to a hook's boundary, the request waits for the next `Stop` of an observed turn in the workspace.
-   That `Stop` returns it even if its turn changed nothing.
-   A block decision on `SubagentStop` would keep the subagent running instead of reaching the parent.
-
-A turn handed a run's paths but ending without `Stop`, such as an interrupted one, passes the count on to the session's next turn.
-A turn whose own selection changed still counts the runs handed to it.
-A `SubagentStop` without a recorded start, a run whose selection changed, and an unchanged run are not counted.
 
 ### Request text
 
@@ -363,7 +368,12 @@ State is stored and limited as follows:
   Candidates that exceed the remaining space join the same waiting queue as those that exceed the document budget.
   If the whole state would exceed 8 MiB, the event is skipped and the previous state stays intact.
 
-## Registration
+## Setup and verification
+
+This topic covers registering the hook in a host's configuration and inspecting its local observation state with a manual diagnosis.
+It also covers what the tests establish and the hook's known limitations.
+
+### Registration
 
 Use four command registrations pointing to the same script in the selected host's hook configuration, for example:
 
@@ -389,7 +399,7 @@ Apply the registrations as follows:
 
 When an installation manager registers hooks, declare the events through it and follow its conventions instead of editing the host configuration directly.
 
-## Inspect local observation state
+### Inspect local observation state
 
 Run a manual diagnosis with the same interpreter, `--state-dir`, `--include`, `--interval`, `--instruction-file`, and `--hooks-file` options as the registered commands:
 
@@ -439,7 +449,7 @@ The response's `status` and `stage` fields are read as follows:
 `awaiting_subagent_stop` likewise counts saved subagent snapshots, including those of subagents that never reached `SubagentStop`.
 Supply the options actually used by the host: the diagnostic reports the requested settings and does not detect disagreement between two registrations.
 
-## Checks and limitations
+### Checks and limitations
 
 Tests exercise the script with isolated workspaces and event payloads, including count persistence, repeated events, target exclusion, concurrent sessions, and malformed state.
 These establish script behavior, not live host callback delivery or the quality of the model's resulting document edits.

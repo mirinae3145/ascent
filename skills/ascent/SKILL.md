@@ -117,6 +117,7 @@ A broken link is an unresolved location or access issue, not a reason to reconst
 When authorized work produces knowledge needed later, consequential decisions, or meaningful state changes, update the relevant existing documents before concluding or changing phase.
 This workflow decides what the records hold and when they change, not how documents are divided, nested, or linked.
 When a document-structure skill or guideline is available, use it together with this workflow whenever record content is added, moved, or removed.
+An optional hook can prompt this maintenance at set intervals, as the [optional refinement trigger](#optional-refinement-trigger) describes.
 
 ### Record roles
 
@@ -193,6 +194,13 @@ Update existing content before adding documents.
 If the records already capture the relevant knowledge accurately and coherently, finish without rewriting them or adding a maintenance report.
 Document maintenance follows the authorized task scope; read-only review does not authorize edits merely because continuity would benefit.
 
+### Optional refinement trigger
+
+The workflow does not require automation.
+When asked to configure or troubleshoot the bundled Codex and Claude Code document-refinement hook, read [the hook guide](references/hooks.md).
+The hook supplies a bounded opportunity to apply the principles of [maintaining knowledge and continuity](#maintain-knowledge-and-continuity).
+It does not grant permissions, conclude a task, or mandate a new report.
+
 ## Temporary departures from a baseline
 
 Temporary changes to an agreed baseline are tracked from the moment they are made until their restoration is confirmed.
@@ -216,10 +224,3 @@ Once resolved, remove it from current work records; retain history only under th
 
 This responsibility does not require routine reapproval of an unchanged baseline or speculation about unreported external changes.
 Recheck when a known change, relevant observation, or established procedure warrants it.
-
-## Optional refinement trigger
-
-The workflow does not require automation.
-When asked to configure or troubleshoot the bundled Codex and Claude Code document-refinement hook, read [the hook guide](references/hooks.md).
-The hook supplies a bounded opportunity to apply the principles of [maintaining knowledge and continuity](#maintain-knowledge-and-continuity).
-It does not grant permissions, conclude a task, or mandate a new report.
