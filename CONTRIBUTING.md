@@ -38,7 +38,14 @@ To find or verify information in these documents, follow the skill's [reading pr
 
 ## Licensing
 
-Keep every tracked file covered by an annotation in `REUSE.toml`.
-Scripts and tests are MIT, documentation is CC BY 4.0, and repository configuration is CC0.
+Keep every tracked file covered by an annotation in [`REUSE.toml`](REUSE.toml).
+Use the SPDX license identifier for each kind of file.
+
+| Files | SPDX license identifier |
+| --- | --- |
+| Scripts and tests | `MIT` |
+| Documentation | `CC-BY-4.0` |
+| Repository configuration | `CC0-1.0` |
+
 Place a new file under a covered path, or add it to the matching annotation.
 Running `uvx reuse@6.3.0 lint` from the [REUSE tool](https://reuse.software/) confirms that every file is covered.
