@@ -209,19 +209,25 @@ Temporary changes to an agreed baseline are tracked from the moment they are mad
 ### Make and restore a departure
 
 When later work relies on an explicitly documented or agreed baseline, account for temporary departures that the agent makes or asks the user to make.
-At the time of the change, identify its purpose and when it should end; use an established restoration procedure when available.
-Before completing that work or handing it off, restore the affected conditions within the authorized scope.
-Otherwise, request restoration and confirmation from the person who must perform it.
 
-If subsequent work still needs the departure, agree on its continued use and restoration point instead of silently treating it as the new baseline.
-Respect explicit exceptions to restoration and intervening user changes; do not blindly restore an earlier snapshot.
+1. At the time of the change, identify its purpose and when it should end.
+1. Before completing the work or handing it off, restore the affected conditions within the authorized scope.
+   Use an established restoration procedure when available.
+   Respect explicit exceptions to restoration and intervening user changes.
+   Do not blindly restore an earlier snapshot.
+   - If someone else must perform the restoration, ask that person to restore the affected conditions and confirm the result.
+   - If subsequent work still needs the departure, agree on its continued use and restoration point instead of silently treating it as the new baseline.
 
 ### Confirm restoration
 
-Confirm only the affected conditions, using direct evidence or the responsible person's report as appropriate, and distinguish those evidence sources.
-Do not infer restoration from silence or the end of a session.
-If restoration remains unconfirmed at closeout, ask about that known departure and retain only the unresolved condition and its implications for continuation.
-Once resolved, remove it from current work records; retain history only under the criteria in [selecting what to record](#selecting-what-to-record).
+Confirm only the affected conditions.
+
+1. Check restoration using direct evidence or the responsible person's report as appropriate, and distinguish those evidence sources.
+   Do not infer restoration from silence or the end of a session.
+1. If restoration remains unconfirmed at closeout, ask about that known departure.
+   Retain only the unresolved condition and its implications for continuation.
+1. Once resolved, remove the condition from current work records.
+   Retain history only under the criteria in [selecting what to record](#selecting-what-to-record).
 
 This responsibility does not require routine reapproval of an unchanged baseline or speculation about unreported external changes.
 Recheck when a known change, relevant observation, or established procedure warrants it.

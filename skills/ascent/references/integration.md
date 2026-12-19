@@ -5,13 +5,17 @@ The workflow and optional document-refinement hook can be adopted separately.
 
 ## Make the skill the entry path
 
-Install the skill through the environment's existing skill manager and confirm that a fresh agent session can locate and read it.
 The skill's own discovery description covers ordinary work from a marked workspace, explicit workspace requests, and the supplemental README entry path for existing unmarked workspaces.
-Verify those entry paths before retiring the old workflow; editing a discovery description alone does not establish that a host selects the skill.
+Verify those entry paths before retiring the old workflow.
 
-After that verification, remove duplicated Ascent principles and entry rules from global instructions so the skill owns its activation and workflow.
-Personal instructions may retain additional preferences and environment-specific usage without repeating the reusable Ascent workflow.
-If the skill is unavailable or ordinary work does not select it, report that unresolved installation or discovery problem before declaring the transfer complete.
+1. Install the skill through the environment's existing skill manager.
+1. Confirm that a fresh agent session can locate and read the skill.
+   If the skill is unavailable, report the unresolved installation problem before declaring the transfer complete.
+1. Verify that the host selects the skill through each entry path.
+   Editing a discovery description alone does not establish that a host selects the skill.
+   If ordinary work does not select it, report the unresolved discovery problem before declaring the transfer complete.
+1. After verification succeeds, remove duplicated Ascent principles and entry rules from global instructions so the skill owns its activation and workflow.
+   Personal instructions may retain additional preferences and environment-specific usage without repeating the reusable Ascent workflow.
 
 ## Preserve the right responsibilities
 
