@@ -57,13 +57,19 @@ Read the hook guide for document scope, registration, native trust, and limitati
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and implementation boundaries.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the requirements on changes, including scope and placement, hook constraints, checks, and the Markdown and licensing procedures.
 The implementation uses Python 3.11 or later and the standard library.
 This repository was created with AI assistance; review the skill and hook before using them.
 
 ## License
 
-The scripts and their tests are licensed under the MIT License.
-The documentation, including the skill's instructions and reference documents, is licensed under CC BY 4.0.
-The repository configuration is dedicated to the public domain under CC0 1.0.
-[`REUSE.toml`](REUSE.toml) assigns each path its license and copyright holders, following the [REUSE](https://reuse.software/) specification, and the license texts are in [`LICENSES/`](LICENSES/).
+The license depends on the kind of file.
+
+| Files | License |
+| --- | --- |
+| Scripts and their tests | MIT License |
+| Documentation, including skill instructions and reference documents | CC BY 4.0 |
+| Repository configuration | CC0 1.0 public domain dedication |
+
+[`REUSE.toml`](REUSE.toml) assigns each path its license and copyright holders, following the [REUSE](https://reuse.software/) specification.
+The license texts are in [`LICENSES/`](LICENSES/).

@@ -60,6 +60,7 @@ Use the existing layout.
 A common arrangement has a README and `targets/` links to independent work targets.
 Project records stay in README sections until separate documents are useful.
 Do not create empty folders or impose a fixed record schema.
+
 Declare in the README any folder that preserves material as received, such as user-provided originals, so that later edits leave its contents unchanged.
 When the marker lists `hook.include`, add each new record location to it and keep preserved folders out, as [the hook guide](references/hooks.md#choosing-a-workspace-list) describes.
 
@@ -106,17 +107,18 @@ Neither this workflow nor the workspace records replace global instructions, the
 
 ### Work with targets
 
-Resolve each target's actual location through the workspace's links and follow the target's applicable guidance.
-Create additional checkouts and worktrees of target repositories outside the workspace directory; link to them from the workspace when needed.
-Keep target-specific commands, code, tests, reusable usage guidance, and source history in the responsible target.
-Keep project-wide objectives, cross-target reasoning, and coordination in the workspace, with links to target-owned material.
-A broken link is an unresolved location or access issue, not a reason to reconstruct the target from a summary.
+- Resolve each target's actual location through the workspace's links and follow the target's applicable guidance.
+- Create additional checkouts and worktrees of target repositories outside the workspace directory; link to them from the workspace when needed.
+- Keep target-specific commands, code, tests, reusable usage guidance, and source history in the responsible target.
+- Keep project-wide objectives, cross-target reasoning, and coordination in the workspace, with links to target-owned material.
+- A broken link is an unresolved location or access issue, not a reason to reconstruct the target from a summary.
 
 ## Maintain knowledge and continuity
 
 When authorized work produces knowledge needed later, consequential decisions, or meaningful state changes, update the relevant existing documents before concluding or changing phase.
 This workflow decides what the records hold and when they change, not how documents are divided, nested, or linked.
 When a document-structure skill or guideline is available, use it together with this workflow whenever record content is added, moved, or removed.
+An optional hook can prompt this maintenance at set intervals, as the [optional refinement trigger](#optional-refinement-trigger) describes.
 
 ### Record roles
 
@@ -193,6 +195,13 @@ Update existing content before adding documents.
 If the records already capture the relevant knowledge accurately and coherently, finish without rewriting them or adding a maintenance report.
 Document maintenance follows the authorized task scope; read-only review does not authorize edits merely because continuity would benefit.
 
+### Optional refinement trigger
+
+The workflow does not require automation.
+When asked to configure or troubleshoot the bundled Codex and Claude Code document-refinement hook, read [the hook guide](references/hooks.md).
+The hook supplies a bounded opportunity to apply the principles of [maintaining knowledge and continuity](#maintain-knowledge-and-continuity).
+It does not grant permissions, conclude a task, or mandate a new report.
+
 ## Temporary departures from a baseline
 
 Temporary changes to an agreed baseline are tracked from the moment they are made until their restoration is confirmed.
@@ -200,26 +209,25 @@ Temporary changes to an agreed baseline are tracked from the moment they are mad
 ### Make and restore a departure
 
 When later work relies on an explicitly documented or agreed baseline, account for temporary departures that the agent makes or asks the user to make.
-At the time of the change, identify its purpose and when it should end; use an established restoration procedure when available.
-Before completing that work or handing it off, restore the affected conditions within the authorized scope.
-Otherwise, request restoration and confirmation from the person who must perform it.
 
-If subsequent work still needs the departure, agree on its continued use and restoration point instead of silently treating it as the new baseline.
-Respect explicit exceptions to restoration and intervening user changes; do not blindly restore an earlier snapshot.
+1. At the time of the change, identify its purpose and when it should end.
+1. Before completing the work or handing it off, restore the affected conditions within the authorized scope.
+   Use an established restoration procedure when available.
+   Respect explicit exceptions to restoration and intervening user changes.
+   Do not blindly restore an earlier snapshot.
+   - If someone else must perform the restoration, ask that person to restore the affected conditions and confirm the result.
+   - If subsequent work still needs the departure, agree on its continued use and restoration point instead of silently treating it as the new baseline.
 
 ### Confirm restoration
 
-Confirm only the affected conditions, using direct evidence or the responsible person's report as appropriate, and distinguish those evidence sources.
-Do not infer restoration from silence or the end of a session.
-If restoration remains unconfirmed at closeout, ask about that known departure and retain only the unresolved condition and its implications for continuation.
-Once resolved, remove it from current work records; retain history only under the criteria in [selecting what to record](#selecting-what-to-record).
+Confirm only the affected conditions.
+
+1. Check restoration using direct evidence or the responsible person's report as appropriate, and distinguish those evidence sources.
+   Do not infer restoration from silence or the end of a session.
+1. If restoration remains unconfirmed at closeout, ask about that known departure.
+   Retain only the unresolved condition and its implications for continuation.
+1. Once resolved, remove the condition from current work records.
+   Retain history only under the criteria in [selecting what to record](#selecting-what-to-record).
 
 This responsibility does not require routine reapproval of an unchanged baseline or speculation about unreported external changes.
 Recheck when a known change, relevant observation, or established procedure warrants it.
-
-## Optional refinement trigger
-
-The workflow does not require automation.
-When asked to configure or troubleshoot the bundled Codex and Claude Code document-refinement hook, read [the hook guide](references/hooks.md).
-The hook supplies a bounded opportunity to apply the principles of [maintaining knowledge and continuity](#maintain-knowledge-and-continuity).
-It does not grant permissions, conclude a task, or mandate a new report.
