@@ -2,7 +2,7 @@
 
 Read this when installing, configuring, or troubleshooting the optional hook.
 This guide covers the hook's behavior and the content and schedules of its requests.
-It also covers the documents the hook selects, the state it keeps, and its setup and verification.
+It also covers document selection, saved state, setup, verification, and the JSON output of a manual diagnosis.
 The implementation is [scripts/ascent_hook.py](../scripts/ascent_hook.py), requiring Python 3.11+ with no third-party packages.
 It accepts the command-hook contracts of [Codex](https://learn.chatgpt.com/docs/hooks) and [Claude Code](https://code.claude.com/docs/en/hooks).
 
@@ -403,53 +403,16 @@ When an installation manager registers hooks, declare the events through it and 
 
 ### Inspect local observation state
 
-Run a manual diagnosis with the same interpreter, `--state-dir`, `--include`, `--interval`, `--instruction-file`, and `--hooks-file` options as the registered commands:
+Run a manual diagnosis with the interpreter and options used by the host.
+The diagnostic reports the requested settings and cannot detect disagreement between registrations.
+Match the registered `--state-dir`, `--include`, `--interval`, `--instruction-file`, and `--hooks-file` options, as applicable.
 
 ```bash
 python3 /absolute/ascent/skills/ascent/scripts/ascent_hook.py --diagnose /absolute/workspace
 ```
 
 This mode does not read event input, create state or lock files, change counters, or request continuation.
-Its JSON reports whether the workspace marker and configuration are valid, the include and exclude patterns in effect, selected document paths, and the state location.
-It also reports the shared count and pending paths, session counts, and the last dispatched request with what each hook listed.
-A due hook with no paths advances its schedule.
-When no hook lists a document, the last dispatched request stays intact.
-
-The report's `guidance` field names the layers a request would use, joined by `+` from `default`, `workspace`, and `user`, such as `default+user`, without any instruction's text.
-It includes no document contents, hashes, prompts, or transcript data.
-
-Its `hooks` field describes each hook, and the single hook of a registration without a hooks file appears as `--interval`:
-
-- **Schedule**: `interval`, `since`, and `next_boundary`.
-  `since` is the count when the hook last came due at a processed `Stop`, or the boundary a new hook started from.
-  `next_boundary` is the count at which the hook is next due.
-- **Paths and instruction**: `pending_paths`, and whether the hook has an `instruction`.
-  With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
-- **Delegation**: `delegate` appears only when enabled in the current configuration.
-  This field reports the preference, independent of whether the hook contributed to the last request.
-- **Additions**: `expand`, and for a hook that adds [unchanged documents](#unchanged-documents) its budget, `deferred`, and `oversized`.
-  `deferred` holds the waiting pairs of candidate and source.
-  `oversized` names candidates skipped for at least one source, even if another link fit.
-
-  The last request gives each such hook's `links_to`, `context_for`, and the `extra_bytes` charged to its budget.
-  When individual lists would exceed the [metadata limit](#saved-state), `link_groups` replaces the hook's `links_to` map.
-  Each group's `documents` share its `links_to` list.
-
-The response's `status` and `stage` fields are read as follows:
-
-- **Success**: `status: "ok"` means local inspection succeeded, including when no saved state exists; it does not prove host registration or callback delivery.
-- **No marker**: `status: "not-ascent"` with `stage: "marker"` means the directory has no workspace marker.
-- **Invalid marker or configuration**: An invalid marker type reports `status: "error"` with `stage: "marker"`.
-  Invalid or unreadable contents report `stage: "config"` and include the resolved workspace path.
-- **Invalid instruction file**: A file named by `--instruction-file` that cannot be used reports `stage: "instruction-file"`.
-- **Invalid hooks file**: A file named by `--hooks-file`, or an instruction file it names, that cannot be used reports `stage: "hooks-file"`.
-- **Inspection failures**: Inspection failures return `status: "error"`, the failing stage and exception type, and exit status 1.
-  Ordinary event handling retains its fail-open behavior.
-- **Invalid options**: Invalid diagnostic arguments use the same error response with `stage: "options"`, including argument-parsing failures.
-
-`awaiting_stop` counts saved unhandled snapshots and can include interrupted sessions, so it is not a count of currently running agents.
-`awaiting_subagent_stop` likewise counts saved subagent snapshots, including those of subagents that never reached `SubagentStop`.
-Supply the options actually used by the host: the diagnostic reports the requested settings and does not detect disagreement between two registrations.
+See [Diagnostic output](#diagnostic-output) to interpret the status, hook settings, pending observations, and last dispatched request.
 
 ### Checks and limitations
 
@@ -467,3 +430,75 @@ The hook has these further limitations:
 - **Unlinked dependencies**: Unchanged documents are found only through Markdown links between selected documents.
   A dependency stated in prose, or a link written as HTML, adds nothing.
 - **Native Windows**: Native Windows behavior requires Windows execution checks; the implementation uses platform-specific standard-library locks.
+
+## Diagnostic output
+
+The [manual diagnosis](#inspect-local-observation-state) returns JSON describing the requested settings and local observation state.
+It reports the workspace marker and configuration, effective include and exclude patterns, selected paths, and state location.
+It includes no document contents, hashes, prompts, transcript data, or instruction text.
+
+### Status and failure stages
+
+Use `status` to check whether inspection succeeded and `stage` to locate a problem.
+
+| `status` | `stage` | Meaning |
+| --- | --- | --- |
+| `ok` | Absent | Local inspection succeeded, even if there is no saved state. |
+| `not-ascent` | `marker` | The directory has no workspace marker. |
+| `error` | `marker` | The marker type is invalid or the marker check failed. |
+| `error` | `config` | Invalid or unreadable configuration at the reported workspace path |
+| `error` | `instruction-file` | The file named by `--instruction-file` cannot be used. |
+| `error` | `hooks-file` | The file named by `--hooks-file` or an instruction file it names cannot be used. |
+| `error` | `state-location` | The hook could not determine a usable state path. |
+| `error` | `snapshot` | The hook could not take a complete document snapshot. |
+| `error` | `state` | The hook could not inspect the saved state or prepare the schedules. |
+| `error` | `options` | Diagnostic arguments are invalid or could not be parsed. |
+
+An inspection error includes the exception type in `error` and returns exit status 1.
+Ordinary event handling retains its fail-open behavior.
+A successful inspection does not establish host registration or callback delivery.
+
+### Hook configuration
+
+The `guidance` field lists the active layers in order, joined by `+` from `default`, `workspace`, and `user`, for example `default+user`.
+With a hooks file, `user` means that at least one hook has an instruction.
+The `hooks` object describes each configured hook by name.
+Without a hooks file, its only key is `--interval`.
+
+Each hook reports these settings and schedule fields.
+
+| Field | Meaning |
+| --- | --- |
+| `interval` | Number of changed turns between scheduled boundaries |
+| `since` | Count when the hook last came due at a processed `Stop`, or the starting boundary of a new hook |
+| `next_boundary` | Count at which the hook is next due |
+| `instruction` | Whether the hook has its own instruction |
+| `delegate` | Present only when enabled, regardless of whether this hook contributed to the last request |
+| `expand` | Mode for adding [unchanged documents](#unchanged-documents) |
+| `extra_budget_kib` | Document budget in KiB when the hook adds unchanged documents |
+
+### Pending observations
+
+The shared count and session fields describe saved observations.
+Interrupted sessions can leave unhandled snapshots, so the two waiting counts do not measure how many agents are running.
+
+| Field | Meaning |
+| --- | --- |
+| `changed_turns` | Shared count of changed turns |
+| `sessions` | Number of saved sessions |
+| `awaiting_stop` | Unhandled turn snapshots, including interrupted turns |
+| `awaiting_subagent_stop` | Saved subagent snapshots, including runs that never reached `SubagentStop` |
+| `pending_paths` | Pending paths across hooks, or for one hook inside its `hooks` entry |
+
+Hooks that add unchanged documents also report `deferred` pairs of candidate and source.
+The `oversized` list names candidates skipped for at least one source, even if another link fit.
+
+### Last dispatched request
+
+The `last_request` field describes the most recent dispatch, including the paths each hook listed.
+A due hook with no paths advances its schedule.
+When no hook lists a document, the last dispatched request stays intact.
+
+For hooks adding unchanged documents, the saved request records `links_to`, `context_for`, and the `extra_bytes` charged to each hook's budget.
+When individual lists would exceed the [metadata limit](#saved-state), `link_groups` replaces the hook's `links_to` map.
+Each group's `documents` share its `links_to` list.
