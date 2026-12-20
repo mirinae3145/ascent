@@ -52,9 +52,9 @@ Each turn is observed as follows:
    Count the turn once if selected documents changed, including changes handed over by [subagent runs](#subagent-runs).
    Repeated events for the same turn are deduplicated.
    The hook skips a `Stop` with `stop_hook_active` set.
-1. Check for a request due at a multiple of `--interval N` (default `5`), even if this turn changed nothing.
+1. Check whether the count has passed a multiple of `--interval N` (default `5`) since the last request, even if this turn changed nothing.
    If a request is due and has paths to list, return one focused request covering changes since the last request.
-   The count never resets, so a delayed request leaves the next boundary where it was.
+   The count never resets, so a request that had to wait for a `Stop`, as [subagent runs](#subagent-runs) can cause, leaves the next boundary where it was.
 
 A workspace's count and changed paths are shared across sessions under an OS file lock.
 The request treats every accumulated path as in scope, whichever session changed it, because refinement serves the workspace's records.
@@ -184,7 +184,7 @@ A waiting candidate must still be unchanged, eligible, and linked to its source.
 An eligible source that has not changed again returns with the candidate as evidence within the same budget.
 
 The hook can split checks across requests if a candidate and all its sources together exceed a full budget.
-The hook first checks whether the candidate fits the full budget alone or with a required source.
+The hook first checks whether the candidate fits the full budget alone or with one source.
 For the remaining budget, the hook considers the addition as a whole, including sources grouped with the candidate.
 Files already listed cost nothing extra.
 The document budget determines which additions can proceed.
@@ -450,7 +450,7 @@ Otherwise, use four command registrations pointing to the same script in the sel
 }
 ```
 
-Apply the registrations as follows:
+Apply these rules to the registrations, also when an installation manager declares them:
 
 - **Merging**: Merge with existing registrations rather than replacing the user's hook file.
 - **Interpreter**: Use an interpreter and quoted paths appropriate to the platform; `python3` is only an example.
@@ -532,7 +532,7 @@ Each hook reports these settings and schedule fields.
 | `since` | Count when the hook last came due at a processed `Stop`, or the starting boundary of a new hook |
 | `next_boundary` | Count at which the hook is next due |
 | `instruction` | Whether the hook has its own instruction |
-| `delegate` | Present only when enabled, regardless of whether this hook contributed to the last request |
+| `delegate` | Present only when enabled in the current configuration, regardless of whether this hook contributed to the last request |
 | `expand` | Mode for adding [unchanged documents](#unchanged-documents) |
 | `extra_budget_kib` | Document budget in KiB when the hook adds unchanged documents |
 
