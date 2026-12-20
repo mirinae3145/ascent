@@ -32,12 +32,12 @@ When the skill enters an existing workspace without `.ascent.toml`, explain the 
 An explicit README declaration remains a supplemental agent entry path; it does not activate the programmatic hook.
 Create markers within authorized setup or migration work; a read-only task can use the existing context and provide this guidance without converting the directory.
 
+For a directory installed through a symbolic link, place each marker in the actual workspace directory so it is visible through the entry path.
+This does not require changes to the installation manager.
 To migrate, take these steps:
 
 1. Add an empty `.ascent.toml` at the workspace root.
 1. Do the same for subworkspaces used as direct session entry points.
-1. For a directory installed through a symbolic link, place the marker in the actual workspace directory so it is visible through the entry path.
-   This does not require changes to the installation manager.
 
 The transition leaves the following unchanged:
 

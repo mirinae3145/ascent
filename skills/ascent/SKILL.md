@@ -38,13 +38,20 @@ The marker follows these rules:
 
 ### Workspaces without a marker
 
-For an existing workspace without `.ascent.toml`, retain its README's explicit identification of the directory as an Ascent workspace as a supplemental entry path.
-An explicit request to enter or resume an existing unmarked workspace also uses this path.
-Read and point the user to [the transition procedure](references/integration.md#transition-from-readme-declarations).
-Use the existing README and linked records for the authorized task.
+For an existing workspace without `.ascent.toml`, retain a supplemental entry path.
+Either of these selects it:
+
+- The README explicitly identifies the directory as an Ascent workspace.
+- An explicit request asks to enter or resume the existing unmarked workspace.
+
+Descriptions of Ascent and declarations quoted as examples do not identify the containing directory as a workspace.
+
+On this entry path, take these steps:
+
+1. Read and point the user to [the transition procedure](references/integration.md#transition-from-readme-declarations).
+1. Use the existing README and linked records for the authorized task.
 
 This entry path does not activate the hook or authorize creating the marker during read-only work.
-Descriptions of Ascent and declarations quoted as examples do not identify the containing directory as a workspace.
 
 ### Start from the README
 
@@ -52,36 +59,37 @@ Start from the identified workspace's README.
 The README explains the objective and scope, the targets' roles and relationships, and where current knowledge and work records live.
 No fixed declaration sentence or Markdown format is required.
 A subworkspace used as a direct session entry point also has its own `.ascent.toml` and links to its parent workspace in its README.
-Read that parent's README for the shared context when working in the subworkspace.
+When working in the subworkspace, read that parent's README for the shared context.
 
 ### Layout and version control
 
-Use the existing layout.
-A common arrangement has a README and `targets/` links to independent work targets.
-Project records stay in README sections until separate documents are useful.
-Do not create empty folders or impose a fixed record schema.
+A workspace's structure and tooling follow these rules:
 
-Declare in the README any folder that preserves material as received, such as user-provided originals, so that later edits leave its contents unchanged.
-When the marker lists `hook.include`, add each new record location to it and keep preserved folders out, as [the hook guide](references/hooks.md#choosing-a-workspace-list) describes.
+- **Layout**: Use the existing layout.
+  A common arrangement has a README and `targets/` links to independent work targets.
+  Project records stay in README sections until separate documents are useful.
+  Do not create empty folders or impose a fixed record schema.
+- **Preserved material**: Declare in the README any folder that preserves material as received, such as user-provided originals, so that later edits leave its contents unchanged.
+  When the marker lists `hook.include`, add each new record location to it and keep preserved folders out, as [the hook guide](references/hooks.md#choosing-a-workspace-list) describes.
+- **Version control**: Create new workspaces as ordinary directories by default; Git initialization is optional.
+  Project coordination records generally have less need for version control than code, and this default favors fast iteration with an agent.
+  Connect codebases as independently versioned targets.
+  A workspace may itself be a repository when its purpose calls for versioned records or collaboration through Git.
+  Preserve that choice for existing workspaces.
+- **Workspace managers**: If the user has a workspace manager, follow its existing discovery and installation conventions; Ascent does not require one.
 
-Create new workspaces as ordinary directories by default; Git initialization is optional.
-Project coordination records generally have less need for version control than code, and this default favors fast iteration with an agent.
-Connect codebases as independently versioned targets.
-A workspace may itself be a repository when its purpose calls for versioned records or collaboration through Git.
-Preserve that choice for existing workspaces.
-
-If the user has a workspace manager, follow its existing discovery and installation conventions; Ascent does not require one.
 When migrating an existing workspace policy to this skill, read [the integration guide](references/integration.md) for the entry path and responsibility split.
 
 ### Collaborate in a Git workspace
 
-Find and follow the contributor contract through the workspace's entry documents before preparing changes.
-Give concurrent writers separate worktrees for editing, staging, and publication.
-Successive sessions can reuse one worktree and share its pending refinement paths.
-Other checkouts receive records when they integrate the published revision.
+Before preparing changes, find and follow the contributor contract through the workspace's entry documents.
+Worktrees and publication follow these rules:
 
-Read the [Git publishing guide](references/publishing.md) when configuring direct publication, checking outgoing records, or setting up the same command in CI.
-The team sets its cadence, approval and review route, and any claims on shared resources.
+- **Concurrent writers**: Give concurrent writers separate worktrees for editing, staging, and publication.
+- **Successive sessions**: Successive sessions can reuse one worktree and share its pending refinement paths.
+- **Other checkouts**: Other checkouts receive records when they integrate the published revision.
+- **Publication**: When configuring direct publication, checking outgoing records, or setting up the same command in CI, read the [Git publishing guide](references/publishing.md).
+  The team sets its cadence, approval and review route, and any claims on shared resources.
 
 ## Enter or resume work
 
