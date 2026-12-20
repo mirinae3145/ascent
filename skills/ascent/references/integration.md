@@ -1,6 +1,7 @@
 # Integrate the workspace workflow
 
 Read this when moving an existing workspace policy into the installed Ascent skill.
+It covers making the skill the entry path, dividing responsibilities, moving README-declared workspaces to the marker and checking the transition.
 The workflow and optional document-refinement hook can be adopted separately.
 
 ## Make the skill the entry path

@@ -46,12 +46,11 @@ Either of these selects it:
 
 Descriptions of Ascent and declarations quoted as examples do not identify the containing directory as a workspace.
 
-On this entry path, take these steps:
+This entry path does not activate the hook or authorize creating the marker during read-only work.
+On it, take these steps:
 
 1. Read and point the user to [the transition procedure](references/integration.md#transition-from-readme-declarations).
 1. Use the existing README and linked records for the authorized task.
-
-This entry path does not activate the hook or authorize creating the marker during read-only work.
 
 ### Start from the README
 
@@ -69,8 +68,8 @@ A workspace's structure and tooling follow these rules:
   A common arrangement has a README and `targets/` links to independent work targets.
   Project records stay in README sections until separate documents are useful.
   Do not create empty folders or impose a fixed record schema.
-- **Preserved material**: Declare in the README any folder that preserves material as received, such as user-provided originals, so that later edits leave its contents unchanged.
   When the marker lists `hook.include`, add each new record location to it and keep preserved folders out, as [the hook guide](references/hooks.md#choosing-a-workspace-list) describes.
+- **Preserved material**: Declare in the README any folder that preserves material as received, such as user-provided originals, so that later edits leave its contents unchanged.
 - **Version control**: Create new workspaces as ordinary directories by default; Git initialization is optional.
   Project coordination records generally have less need for version control than code, and this default favors fast iteration with an agent.
   Connect codebases as independently versioned targets.
@@ -78,18 +77,18 @@ A workspace's structure and tooling follow these rules:
   Preserve that choice for existing workspaces.
 - **Workspace managers**: If the user has a workspace manager, follow its existing discovery and installation conventions; Ascent does not require one.
 
-When migrating an existing workspace policy to this skill, read [the integration guide](references/integration.md) for the entry path and responsibility split.
+When migrating an existing workspace policy to this skill, read [the integration guide](references/integration.md) for the entry path, responsibilities and marker transition.
 
 ### Collaborate in a Git workspace
 
 Before preparing changes, find and follow the contributor contract through the workspace's entry documents.
+The team sets its cadence, approval and review route, and any claims on shared resources.
 Worktrees and publication follow these rules:
 
 - **Concurrent writers**: Give concurrent writers separate worktrees for editing, staging, and publication.
 - **Successive sessions**: Successive sessions can reuse one worktree and share its pending refinement paths.
 - **Other checkouts**: Other checkouts receive records when they integrate the published revision.
 - **Publication**: When configuring direct publication, checking outgoing records, or setting up the same command in CI, read the [Git publishing guide](references/publishing.md).
-  The team sets its cadence, approval and review route, and any claims on shared resources.
 
 ## Enter or resume work
 
@@ -229,7 +228,7 @@ When later work relies on an explicitly documented or agreed baseline, account f
    Use an established restoration procedure when available.
    Respect explicit exceptions to restoration and intervening user changes.
    Do not blindly restore an earlier snapshot.
-   - If someone else must perform the restoration, ask that person to restore the affected conditions and confirm the result.
+   - If restoration lies outside the authorized scope, ask the person who must perform it to restore the affected conditions and confirm the result.
    - If subsequent work still needs the departure, agree on its continued use and restoration point instead of silently treating it as the new baseline.
 
 ### Confirm restoration
