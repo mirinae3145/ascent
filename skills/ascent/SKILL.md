@@ -97,18 +97,23 @@ Before acting, recover the project context from the workspace records, reassess 
 
 ### Recover the context
 
-Read the README and follow the relevant current knowledge and work records before acting, including work confined to one target.
-Recover confirmed findings, applicable decisions, open questions, next actions, and source locations from those records rather than relying on an earlier chat.
-A recorded proposal or unfinished plan is not evidence of an applied change.
-When a missing source or uncertain current condition could change the next action, inspect the necessary original material.
+Before acting, including on work confined to one target, take these steps:
+
+1. Read the README and follow the relevant current knowledge and work records.
+1. Recover confirmed findings, applicable decisions, open questions, next actions, and source locations from those records rather than relying on an earlier chat.
+   A recorded proposal or unfinished plan is not evidence of an applied change.
+1. When a missing source or uncertain current condition could change the next action, inspect the necessary original material.
 
 ### Reassess applicable guidance
 
 The recovered context shows the workspace's purpose and the kind of work that resumes next.
 That work may be analysis, record writing, source citation, or changes to a target.
-Once the recovered context shows that work, reassess which instructions and skills apply to it, including what global instructions direct for it.
-Read them then, even when the current task only organizes records or plans, so they shape that organization and planning.
-Reassess again whenever later work takes on a new kind of action or moves to another target.
+Once the recovered context shows that work, take these steps:
+
+1. Reassess which instructions and skills apply to it, including what global instructions direct for it.
+1. Read them then, even when the current task only organizes records or plans, so they shape that organization and planning.
+
+Whenever later work takes on a new kind of action or moves to another target, reassess again.
 
 This workflow marks when to reassess but does not decide which guidance applies.
 Neither this workflow nor the workspace records replace global instructions, the guidance they direct, or a target's own guidance.
@@ -119,7 +124,7 @@ Neither this workflow nor the workspace records replace global instructions, the
 - Create additional checkouts and worktrees of target repositories outside the workspace directory; link to them from the workspace when needed.
 - Keep target-specific commands, code, tests, reusable usage guidance, and source history in the responsible target.
 - Keep project-wide objectives, cross-target reasoning, and coordination in the workspace, with links to target-owned material.
-- A broken link is an unresolved location or access issue, not a reason to reconstruct the target from a summary.
+- Treat a broken link as an unresolved location or access issue, not as a reason to reconstruct the target from a summary.
 
 ## Maintain knowledge and continuity
 
