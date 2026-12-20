@@ -160,53 +160,54 @@ When a later check overturns an earlier result, handle each role as follows:
 - **History**: Preserve the earlier observation with its original conditions, and link the new evidence.
 - **Decisions**: If a consequential decision depended on that result, mark whether it still applies or has been superseded; do not erase its original rationale.
 
-Use present-tense descriptions only when their applicable time is clear from the section, surrounding context, or stated scope.
-A dated historical section may describe conditions within that period in the present tense, but must not imply that they still hold.
-When moving or updating a passage, preserve its temporal scope.
-Clarify an ambiguous observation period rather than requiring a date on every sentence.
+These rules keep the time scope of each statement clear:
+
+- **Present tense**: Use present-tense descriptions only when their applicable time is clear from the section, surrounding context, or stated scope.
+  A dated historical section may describe conditions within that period in the present tense, but must not imply that they still hold.
+- **Moved or updated passages**: When moving or updating a passage, preserve its temporal scope.
+- **Ambiguous periods**: Clarify an ambiguous observation period rather than requiring a date on every sentence.
 
 ### Attributing decisions
 
 Keep confirmed findings, assumptions, proposals, and open questions distinguishable.
 Keep what a person said, including the reasons and the scope they gave, distinguishable from the agent's interpretation, proposals, and defaults.
 
-When attributing a decision, check the person's own words in the context of the question they answered.
-If the original exchange is unavailable, limit attribution to what the surviving records support.
-Preserve who proposed or decided what, its scope, and whether it was tentative.
-Leave reasons and implications they did not state or confirm as interpretations.
+When attributing a decision, apply these rules:
+
+- **Source**: Check the person's own words in the context of the question they answered.
+  If the original exchange is unavailable, limit attribution to what the surviving records support.
+- **Scope**: Preserve who proposed or decided what, its scope, and whether it was tentative.
+- **Interpretation**: Leave reasons and implications the person did not state or confirm as interpretations.
 
 ### Selecting what to record
 
-Checking operational state does not by itself warrant recording it.
-Do not routinely persist readily queryable facts, such as whether commits have been pushed, a working tree is clean, or a device is connected.
-Query their authoritative sources when needed.
-When such state matters to the user, such as an unpushed commit, report it in the response and record only the commit and its validation.
-
-Retain a historical observation only when it explains a consequential decision, result, or unresolved obstacle that current state alone cannot recover.
-Include the relevant time, scope, and evidence.
-Apply this criterion to temporary failures, device paths, installation details, execution results, and approval history as well.
-
-Keep a path, command, or artifact location that a retained record needs as evidence or for reproduction.
-One that no retained record refers to is not worth keeping on its own.
-Possible usefulness to a later session alone is insufficient.
+- **Operational state**: Checking operational state does not by itself warrant recording it.
+  Do not routinely persist readily queryable facts, such as whether commits have been pushed, a working tree is clean, or a device is connected.
+  Query their authoritative sources when needed.
+  When such state matters to the user, such as an unpushed commit, report it in the response and record only the commit and its validation.
+- **Historical observations**: Retain a historical observation only when it explains a consequential decision, result, or unresolved obstacle that current state alone cannot recover.
+  Include the relevant time, scope, and evidence.
+  Apply this criterion to temporary failures, device paths, installation details, execution results, and approval history as well.
+- **Evidence locations**: Keep a path, command, or artifact location that a retained record needs as evidence or for reproduction.
+  One that no retained record refers to is not worth keeping on its own.
+  Possible usefulness to a later session alone is insufficient.
 
 ### Machine-specific observations and code
 
-When retaining machine-specific observations, identify the machine by name and state the observation's scope.
-If its identity cannot be established, mark it as unknown rather than guessing.
-Do not place machine-specific paths, installation state, or execution history in target repository code, documentation, or configuration.
-Keep necessary observations in the workspace's relevant records.
-Target repositories retain generalizable environment requirements, reproduction conditions, and compatibility constraints.
-
-Store maintained implementation and analysis code in the responsible versioned target.
-Result records link to the code revision and retained inputs instead of becoming a parallel source archive.
+- **Machine identity**: When retaining machine-specific observations, identify the machine by name and state the observation's scope.
+  If its identity cannot be established, mark it as unknown rather than guessing.
+- **Placement**: Do not place machine-specific paths, installation state, or execution history in target repository code, documentation, or configuration.
+  Keep necessary observations in the workspace's relevant records.
+  Target repositories retain generalizable environment requirements, reproduction conditions, and compatibility constraints.
+- **Code**: Store maintained implementation and analysis code in the responsible versioned target.
+  Result records link to the code revision and retained inputs instead of becoming a parallel source archive.
 
 ### Reachability and maintenance scope
 
-Keep records reachable from the README so another session can continue without the original conversation.
-Update existing content before adding documents.
-If the records already capture the relevant knowledge accurately and coherently, finish without rewriting them or adding a maintenance report.
-Document maintenance follows the authorized task scope; read-only review does not authorize edits merely because continuity would benefit.
+- Keep records reachable from the README so another session can continue without the original conversation.
+- Update existing content before adding documents.
+- If the records already capture the relevant knowledge accurately and coherently, finish without rewriting them or adding a maintenance report.
+- Keep document maintenance within the authorized task scope; read-only review does not authorize edits merely because continuity would benefit.
 
 ### Optional refinement trigger
 
