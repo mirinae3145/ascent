@@ -283,9 +283,15 @@ The option works as follows:
 - **Hosts**: Each host registers the hook separately, so a host can pass its own file or none.
 
 A request from [several hooks](#several-hooks) can start with one delegation instruction before the usual opening.
-It asks the current agent to use one subagent with fresh context where possible.
-The parent passes on the full request, applicable guidance, permissions and restrictions, then verifies the result.
-The subagent performs the pass directly, including authorized corrections.
+Delegation then proceeds in these stages:
+
+| Stage | Actor | Action |
+| --- | --- | --- |
+| Request | Hook | Asks the current agent to use one subagent with fresh context where possible. |
+| Handoff | Current agent | Passes on the full request, applicable guidance, permissions and restrictions. |
+| Pass | Subagent | Performs the pass directly, including authorized corrections. |
+| Verification | Current agent | Verifies the result. |
+
 If delegation is unavailable or prohibited, the current agent performs the pass itself.
 
 Delegation can increase model usage and the parent still waits for the result.
@@ -364,7 +370,15 @@ Choose the list as follows:
 ### Reusing document hashes
 
 Opening every document at every event can delay a turn on network storage.
-For each path the hook reuses the last SHA-256 hash if the byte count and modification time in nanoseconds both match.
+For each path the hook decides from its cache entry whether to read the file:
+
+| Valid cache entry | Same byte count | Same modification time in nanoseconds | Hook action |
+| --- | --- | --- | --- |
+| No | &mdash; | &mdash; | Read the file |
+| Yes | No | &mdash; | Read the file |
+| Yes | Yes | No | Read the file |
+| Yes | Yes | Yes | Reuse the last SHA-256 hash |
+
 A timestamp change alone triggers a read but only a different hash counts as a content change.
 The same read yields the document's links to other Markdown files, which the cache keeps for [unchanged documents](#unchanged-documents).
 
@@ -422,7 +436,8 @@ It also covers what the tests establish and the hook's known limitations.
 
 ### Registration
 
-Use four command registrations pointing to the same script in the selected host's hook configuration, for example:
+When an installation manager registers hooks, declare the events through it and follow its conventions instead of editing the host configuration directly.
+Otherwise, use four command registrations pointing to the same script in the selected host's hook configuration, for example:
 
 ```json
 {
@@ -443,8 +458,6 @@ Apply the registrations as follows:
 - **Subagent events**: The two subagent registrations can be left out, at the cost of missing edits by subagents that outlive their parent's turn.
 - **Consistent options**: Change the interval, include, instruction-file, and hooks-file arguments consistently on all events, then reapply the definitions and review changed commands.
   Without a workspace list, mismatched include arguments leave every turn uncounted; mismatched intervals are not detected.
-
-When an installation manager registers hooks, declare the events through it and follow its conventions instead of editing the host configuration directly.
 
 ### Inspect local observation state
 
