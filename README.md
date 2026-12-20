@@ -10,10 +10,12 @@ A workspace may itself be a repository when its purpose calls for versioned reco
 
 ## Start
 
-Install [the Ascent skill](skills/ascent/SKILL.md) with your agent's skill installer, or place that directory in its supported skill location.
-The skill is self-contained and does not require a particular installation manager, agent product, or research workflow.
+Use Ascent through its agent skill:
 
-Ask the agent to create an Ascent workspace for an objective, resume an existing workspace, or reconcile its project documents.
+1. Install [the Ascent skill](skills/ascent/SKILL.md) with your agent's skill installer, or place that directory in its supported skill location.
+   The skill is self-contained and does not require a particular installation manager, agent product, or research workflow.
+1. Ask the agent to create an Ascent workspace for an objective, resume an existing workspace, or reconcile its project documents.
+
 The skill also applies to ordinary work started in a directory containing `.ascent.toml`, including work confined to one linked target.
 An existing workspace explicitly identified in its README remains a supplemental agent entry path.
 If its marker is missing, the skill points to the transition procedure.
@@ -26,10 +28,13 @@ The file is the explicit workspace marker and holds workspace settings in TOML.
 The optional publisher and refinement hook read separate settings from the marker.
 See the skill's [workspace policy](skills/ascent/SKILL.md#establish-the-workspace) for identity, links, and configuration rules.
 
-Keep the objective, target relationships, and links to current work records reachable from the README.
-Marker-based identification does not depend on its wording or formatting.
-Use the existing layout; a small workspace can keep current state, history, and consequential decisions in separate sections of one file.
-The skill defines their responsibilities and how they connect without requiring a fixed folder template.
+A workspace's README and layout follow these rules:
+
+- **README**: Keep the objective, target relationships, and links to current work records reachable from the README.
+  Marker-based identification does not depend on its wording or formatting.
+- **Layout**: Use the existing layout.
+  A small workspace can keep current state, history, and consequential decisions in separate sections of one file.
+  The skill defines their responsibilities and how they connect without requiring a fixed folder template.
 
 When you first record consequential decisions or review how you record them, Ascent recommends considering [Markdown Architectural Decision Records (MADR)](https://adr.github.io/madr/).
 Each record captures a problem, the options considered, the choice and its rationale.
