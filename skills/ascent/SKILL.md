@@ -223,9 +223,9 @@ Temporary changes to an agreed baseline are tracked from the moment they are mad
 
 When later work relies on an explicitly documented or agreed baseline, account for temporary departures that the agent makes or asks the user to make.
 
-1. At the time of the change, identify its purpose and when it should end.
+1. At the time of the change, identify its purpose, when it should end and any established restoration procedure.
 1. Before completing the work or handing it off, restore the affected conditions within the authorized scope.
-   Use an established restoration procedure when available.
+   Use the established restoration procedure when one is available.
    Respect explicit exceptions to restoration and intervening user changes.
    Do not blindly restore an earlier snapshot.
    - If restoration lies outside the authorized scope, ask the person who must perform it to restore the affected conditions and confirm the result.
