@@ -1,6 +1,8 @@
 # Document refinement hook
 
 Read this when installing, configuring, or troubleshooting the optional hook.
+This guide covers the hook's behavior and the content and schedules of its requests.
+It also covers document selection, saved state, setup, verification, and the JSON output of a manual diagnosis.
 The implementation is [scripts/ascent_hook.py](../scripts/ascent_hook.py), requiring Python 3.11+ with no third-party packages.
 It accepts the command-hook contracts of [Codex](https://learn.chatgpt.com/docs/hooks) and [Claude Code](https://code.claude.com/docs/en/hooks).
 
@@ -8,7 +10,6 @@ It accepts the command-hook contracts of [Codex](https://learn.chatgpt.com/docs/
 
 The hook reads paired events, recognizes only marked workspaces, and counts turns and subagent runs that changed selected documents.
 It requests refinement at set intervals and never edits documents itself.
-A user can define several hooks, and a hook can add unchanged documents that link to the changed ones.
 
 ### Events and failures
 
@@ -47,11 +48,13 @@ Recognition follows these rules:
 Each turn is observed as follows:
 
 1. On `UserPromptSubmit`, snapshot selected Markdown documents.
-1. On `Stop`, compare hashes, including added and removed files, and count one changed turn.
-   Repeated events for the same turn are deduplicated; `stop_hook_active` skips the refinement continuation.
-1. When the count passes a multiple of `--interval N` (default `5`), return one focused refinement request for the paths changed since the last request.
-   The count is never reset, so requests fall due at fixed multiples of the interval.
-   A request that had to wait for a `Stop`, as [subagent runs](#subagent-runs) can cause, leaves the next boundary where it was.
+1. On `Stop`, compare hashes, including added and removed files.
+   Count the turn once if selected documents changed, including changes handed over by [subagent runs](#subagent-runs).
+   Repeated events for the same turn are deduplicated.
+   The hook skips a `Stop` with `stop_hook_active` set.
+1. Check whether the count has passed a multiple of `--interval N` (default `5`) since the last request, even if this turn changed nothing.
+   If a request is due and has paths to list, return one focused request covering changes since the last request.
+   The count never resets, so a request that had to wait for a `Stop`, as [subagent runs](#subagent-runs) can cause, leaves the next boundary where it was.
 
 A workspace's count and changed paths are shared across sessions under an OS file lock.
 The request treats every accumulated path as in scope, whichever session changed it, because refinement serves the workspace's records.
@@ -64,6 +67,34 @@ The continuation preserves the original task's scope and permissions and does no
 
 The request's wording, and how a workspace changes it, are described in [request text](#request-text).
 A user can schedule requests at several intervals, each with its own instruction, as [several hooks](#several-hooks) describes.
+
+### Subagent runs
+
+A subagent emits `SubagentStart` and `SubagentStop` instead of turn events, and a background subagent can keep editing after its parent's `Stop`.
+Without the subagent events, such edits fall into the next turn's baseline and are never counted.
+At `SubagentStart`, the hook saves a snapshot of selected documents for that `agent_id`.
+A repeated start keeps the first snapshot.
+
+The order of the stop events affects how changes enter the [shared count](#counting-and-requests).
+
+| First event | Parent turn | Subagent run |
+| --- | --- | --- |
+| `SubagentStop` while the turn is open | The parent's `Stop` counts the handed-over changes together with the turn, once. | The hook compares the run's snapshot with the current documents and hands changed paths to the open turn. |
+| Parent's `Stop` while the run is active | If the selection is unchanged, the turn also counts edits the run made before the turn's baseline. | With the same selection, the hook advances the run's snapshot to the parent's `Stop` snapshot to avoid double counting. |
+
+At `SubagentStop`, if no parent turn is open, changes since the run's latest snapshot count as one changed turn.
+If that reaches a hook's boundary, the request waits for the next observed `Stop` in the workspace, even if that turn changes nothing.
+A block decision on `SubagentStop` would keep the subagent running instead of reaching the parent.
+
+A turn handed a run's paths but ending without `Stop`, such as an interrupted one, passes the count on to the session's next turn.
+A turn whose own selection changed still counts the runs handed to it.
+A `SubagentStop` without a recorded start, a run whose selection changed, and an unchanged run are not counted.
+
+## Request content and schedules
+
+A request need not follow a single schedule or the default guidance.
+A user can define several hooks, and a hook can add unchanged documents that link to the changed ones.
+A workspace and a user can also change the guidance that a request carries inside its fixed frame.
 
 ### Several hooks
 
@@ -88,7 +119,7 @@ The hooks are scheduled as follows:
   The example's hooks are due together at 20, 40, and so on.
 - **One request**: Hooks due at the same `Stop` share one request, which lists each document once with the hooks that selected it.
   Each hook's instruction applies only to the documents that list that hook.
-- **Delegation** &mdash; If any hook contributing documents sets `delegate = true`, the request asks the current agent to delegate the entire pass once.
+- **Delegation**: If any hook contributing documents sets `delegate = true`, the request asks the current agent to delegate the entire pass once.
   The example first requests delegation at 20 when the large hook contributes.
   A due hook with no documents has no effect on delegation.
 - **Paths**: A hook lists the paths changed since its own last request.
@@ -107,7 +138,7 @@ The file is read as follows:
   A relative path resolves against the folder of the hooks file as the option names it.
   `expand` and `extra_budget_kib` add [unchanged documents](#unchanged-documents).
   The optional `delegate` boolean defaults to `false`, leaving delegation up to the other contributing hooks.
-- **Limits** &mdash; A file defines 1 to 16 hooks, and any other table or setting is an error.
+- **Limits**: A file defines 1 to 16 hooks, and any other table or setting is an error.
 - **Sole source**: `--interval` and `--instruction-file` define a single hook and cannot be combined with `--hooks-file`.
   A registration that combines them skips every event.
 - **Failures**: A missing or invalid hooks file, or an invalid instruction file of any hook, skips observation for that event.
@@ -141,42 +172,42 @@ The additions are chosen as follows:
   Changed and removed paths are outside it, and each of the hooks due together spends its own budget.
   The example's 100 KiB only illustrates the setting.
   Choose a value by how much a pass should read, and raise it when candidates keep waiting.
-- **Waiting**: Candidates that do not fit wait in order, ahead of new candidates at the next request.
-  A waiting candidate must still be unchanged, eligible and linked to its source.
-  A source that has not changed again returns with it as evidence, within the same budget.
-  If several sources together exceed a full budget, the hook can check their links in separate requests.
-  If a candidate alone or with one source exceeds the full budget, the hook skips that addition and reports the candidate in `oversized`.
 - **Workspace limit**: `hook.unchanged_include` in `.ascent.toml` narrows which selected documents any hook may add.
   It takes the patterns of [selected documents](#selected-documents).
   Omitting it leaves every selected document eligible, and an empty list turns additions off.
 - **Modes**: `expand` is `"none"` by default, and a value other than these two is an error.
   The single hook of `--interval` adds nothing.
 
-The request gives each addition's reason in place of `changed`.
-`links_to` names the changed or removed documents that an added document links to, and the pass checks only what it says about them.
-`context_for` marks a returned source as evidence for the documents it names, without authorizing edits to it.
-If that hook also lists `links_to` for the same document, check only the claims about those targets.
+The hook tracks waiting additions as pairs of a candidate document and a source it links to.
+At the next request, waiting candidates come first in queue order.
+A waiting candidate must still be unchanged, eligible, and linked to its source.
+An eligible source that has not changed again returns with the candidate as evidence within the same budget.
+
+The hook can split checks across requests if a candidate and all its sources together exceed a full budget.
+The hook first checks whether the candidate fits the full budget alone or with one source.
+For the remaining budget, the hook considers the addition as a whole, including sources grouped with the candidate.
+Files already listed cost nothing extra.
+The document budget determines which additions can proceed.
+
+| Fits the full budget | Fits the remaining budget | Document budget decision |
+| --- | --- | --- |
+| No | &mdash; | Skip this addition and list the candidate in `oversized`. |
+| Yes | No | Queue the affected pairs in `deferred`, subject to the [queue limit](#saved-state). |
+| Yes | Yes | Allow the addition within the document budget. |
+
+A candidate can fit with one source and still appear in `oversized` for another.
+A shortage of [metadata space](#saved-state) can also defer an addition that fits the document budget.
+
+For an unchanged document, the request gives a reason in place of `changed`.
+Each reason limits what the pass can do for that hook.
+
+| Reason | Meaning | Scope of the pass |
+| --- | --- | --- |
+| `links_to` | The added document links to the listed changed or removed documents. | Check only its claims about those sources. |
+| `context_for` | The source returns as evidence for the listed documents. | Use it as evidence without editing it on that basis. |
+
+If the same hook gives both reasons for a document, check only its claims about the `links_to` targets.
 A link only names a candidate, so the pass decides whether the document's text depends on the change.
-
-### Subagent runs
-
-A subagent emits `SubagentStart` and `SubagentStop` instead of turn events, and a background subagent can keep editing after its parent's `Stop`.
-Without the subagent events, such edits fall into the next turn's baseline and are never counted.
-Each subagent run is observed as follows:
-
-1. On `SubagentStart`, snapshot selected documents for that `agent_id`; a repeated start keeps the first snapshot.
-1. On the parent's `Stop`, unless its selection changed, a running subagent's snapshot moves to that `Stop`'s snapshot.
-   The turn also counts the subagent's edits made before the turn's baseline, so each edit is counted once.
-1. On `SubagentStop`, compare with that snapshot and add the changed paths to the pending set.
-   If the parent's turn is still open, its `Stop` counts the run once together with that turn.
-   Otherwise the run counts as one changed turn.
-1. When a run brings the count to a hook's boundary, the request waits for the next `Stop` of an observed turn in the workspace.
-   That `Stop` returns it even if its turn changed nothing.
-   A block decision on `SubagentStop` would keep the subagent running instead of reaching the parent.
-
-A turn handed a run's paths but ending without `Stop`, such as an interrupted one, passes the count on to the session's next turn.
-A turn whose own selection changed still counts the runs handed to it.
-A `SubagentStop` without a recorded start, a run whose selection changed, and an unchanged run are not counted.
 
 ### Request text
 
@@ -211,12 +242,18 @@ instruction = "When a record says that a draft was posted, replace the draft's b
 preserve_default = true
 ```
 
-The settings work as follows:
+The workspace settings determine which guidance precedes any user instructions.
+`hook.preserve_default` defaults to `false` and has no effect without `hook.instruction`.
 
-- **Replacement**: `hook.instruction` replaces the default guidance.
-  The request labels it `Workspace instruction from .ascent.toml:` and adds that it cannot extend the frame's permissions.
-- **Preserving the default**: With `preserve_default = true`, the instruction follows the default guidance instead of replacing it.
-  The setting defaults to `false` and has no effect without an instruction.
+| `hook.instruction` present | `hook.preserve_default` | Guidance in order |
+| --- | --- | --- |
+| No | &mdash; | Default |
+| Yes | `false` or omitted | Workspace |
+| Yes | `true` | Default, then workspace |
+
+The request labels the workspace text `Workspace instruction from .ascent.toml:` and states that it cannot extend the frame's permissions.
+The following rules apply to both settings.
+
 - **Validation**: The instruction must be a non-empty string of at most 4,000 characters, and `preserve_default` must be a boolean.
   An invalid value is a configuration error, like an invalid include list.
 - **Timing**: Editing either setting does not advance the counter, and each request uses the settings in effect at the `Stop` that returns it.
@@ -246,9 +283,15 @@ The option works as follows:
 - **Hosts**: Each host registers the hook separately, so a host can pass its own file or none.
 
 A request from [several hooks](#several-hooks) can start with one delegation instruction before the usual opening.
-It asks the current agent to use one subagent with fresh context where possible.
-The parent passes on the full request, applicable guidance, permissions and restrictions, then verifies the result.
-The subagent performs the pass directly, including authorized corrections.
+Delegation then proceeds in these stages:
+
+| Stage | Actor | Action |
+| --- | --- | --- |
+| Request | Hook | Asks the current agent to use one subagent with fresh context where possible. |
+| Handoff | Current agent | Passes on the full request, applicable guidance, permissions and restrictions. |
+| Pass | Subagent | Performs the pass directly, including authorized corrections. |
+| Verification | Current agent | Verifies the result. |
+
 If delegation is unavailable or prohibited, the current agent performs the pass itself.
 
 Delegation can increase model usage and the parent still waits for the result.
@@ -278,11 +321,17 @@ include = ["*.md", "design/**/*.md"]
 exclude = ["design/**/facts.md", "design/**/recovered_*.local.md"]
 ```
 
-Selection follows these rules:
+For valid settings, the hook selects one include list before applying exclusions.
 
-- **Precedence**: A workspace's `hook.include` replaces the defaults and any `--include` options.
-  Without it, repeated `--include PATTERN` options replace the defaults for that registration.
-  Prefer the workspace list, because a registration applies to every workspace.
+| `hook.include` present | `--include` supplied | Effective include list |
+| --- | --- | --- |
+| Yes | &mdash; | Workspace patterns |
+| No | Yes | All `--include PATTERN` options for this registration |
+| No | No | Default patterns |
+
+Prefer the workspace list because a registration applies to every workspace.
+The hook applies these rules to document selection.
+
 - **Patterns**: A single `*` stays within a path segment; `**` spans zero or more directories.
   Patterns must be relative and cannot contain parent traversal.
   Both lists take string patterns with the same syntax.
@@ -321,7 +370,15 @@ Choose the list as follows:
 ### Reusing document hashes
 
 Opening every document at every event can delay a turn on network storage.
-For each path the hook reuses the last SHA-256 hash if the byte count and modification time in nanoseconds both match.
+For each path the hook decides from its cache entry whether to read the file:
+
+| Valid cache entry | Same byte count | Same modification time in nanoseconds | Hook action |
+| --- | --- | --- | --- |
+| No | &mdash; | &mdash; | Read the file |
+| Yes | No | &mdash; | Read the file |
+| Yes | Yes | No | Read the file |
+| Yes | Yes | Yes | Reuse the last SHA-256 hash |
+
 A timestamp change alone triggers a read but only a different hash counts as a content change.
 The same read yields the document's links to other Markdown files, which the cache keeps for [unchanged documents](#unchanged-documents).
 
@@ -356,16 +413,31 @@ State is stored and limited as follows:
   With a positive count, the old pending list can also contain earlier changes to the same paths, so the hook retains them all.
   Earlier versions cannot read the new state and skip their events.
   Before returning to an earlier version, move the workspace's state folder aside.
-- **Size limits**: The observer refuses oversized snapshots (2 MiB per file, 16 MiB total, 2,000 selected files) rather than comparing a partial snapshot.
-  It keeps at most 512 link targets for a document and 1,000 waiting pairs for a hook, and drops the rest.
-- **Request metadata**: Hooks adding backlinks in the same request share 4 MiB equally for their saved backlink lists.
-  Documents with identical targets can share a list.
-  Candidates that exceed the remaining space join the same waiting queue as those that exceed the document budget.
-  If the whole state would exceed 8 MiB, the event is skipped and the previous state stays intact.
 
-## Registration
+The hook applies separate limits to observation, queued additions, and saved state.
 
-Use four command registrations pointing to the same script in the selected host's hook configuration, for example:
+| Resource | Limit | When exceeded |
+| --- | --- | --- |
+| Single document | 2 MiB | Reject the entire snapshot |
+| All selected documents | 16 MiB | Reject the entire snapshot |
+| Documents per snapshot | 2,000 | Reject the entire snapshot |
+| Link targets per document | 512 | Drop excess targets |
+| Waiting candidate and source pairs per hook | 1,000 | Drop excess pairs |
+| Saved backlink lists per request | 4 MiB shared equally among hooks adding backlinks | Defer additions that exceed the hook's remaining share |
+| Entire saved state | 8 MiB | Skip the event and keep the previous state |
+
+Documents with identical targets can share a backlink list in the [last dispatched request](#last-dispatched-request).
+Additions deferred for lack of metadata space use the same queue as those that exceed the remaining [document budget](#unchanged-documents).
+
+## Setup and verification
+
+This topic covers registering the hook in a host's configuration and inspecting its local observation state with a manual diagnosis.
+It also covers what the tests establish and the hook's known limitations.
+
+### Registration
+
+When an installation manager registers hooks, declare the events through it and follow its conventions instead of editing the host configuration directly.
+Otherwise, use four command registrations pointing to the same script in the selected host's hook configuration, for example:
 
 ```json
 {
@@ -378,7 +450,7 @@ Use four command registrations pointing to the same script in the selected host'
 }
 ```
 
-Apply the registrations as follows:
+Apply these rules to the registrations, also when an installation manager declares them:
 
 - **Merging**: Merge with existing registrations rather than replacing the user's hook file.
 - **Interpreter**: Use an interpreter and quoted paths appropriate to the platform; `python3` is only an example.
@@ -387,59 +459,20 @@ Apply the registrations as follows:
 - **Consistent options**: Change the interval, include, instruction-file, and hooks-file arguments consistently on all events, then reapply the definitions and review changed commands.
   Without a workspace list, mismatched include arguments leave every turn uncounted; mismatched intervals are not detected.
 
-When an installation manager registers hooks, declare the events through it and follow its conventions instead of editing the host configuration directly.
+### Inspect local observation state
 
-## Inspect local observation state
-
-Run a manual diagnosis with the same interpreter, `--state-dir`, `--include`, `--interval`, `--instruction-file`, and `--hooks-file` options as the registered commands:
+Run a manual diagnosis with the interpreter and options used by the host.
+The diagnostic reports the requested settings and cannot detect disagreement between registrations.
+Match the registered `--state-dir`, `--include`, `--interval`, `--instruction-file`, and `--hooks-file` options, as applicable.
 
 ```bash
 python3 /absolute/ascent/skills/ascent/scripts/ascent_hook.py --diagnose /absolute/workspace
 ```
 
 This mode does not read event input, create state or lock files, change counters, or request continuation.
-Its JSON reports whether the workspace marker and configuration are valid, the include and exclude patterns in effect, selected document paths, and the state location.
-It also reports the shared count and pending paths, session counts, and the last dispatched request with what each hook listed.
-A due hook with no paths advances its schedule.
-When no hook lists a document, the last dispatched request stays intact.
+See [Diagnostic output](#diagnostic-output) to interpret the status, hook settings, pending observations, and last dispatched request.
 
-The report's `guidance` field names the layers a request would use, joined by `+` from `default`, `workspace`, and `user`, such as `default+user`, without any instruction's text.
-It includes no document contents, hashes, prompts, or transcript data.
-
-Its `hooks` field describes each hook, and the single hook of a registration without a hooks file appears as `--interval`:
-
-- **Schedule**: `interval`, `since`, and `next_boundary`.
-  `since` is the count when the hook last came due at a processed `Stop`, or the boundary a new hook started from.
-  `next_boundary` is the count at which the hook is next due.
-- **Paths and instruction**: `pending_paths`, and whether the hook has an `instruction`.
-  With a hooks file, `user` in the `guidance` field means that at least one hook has an instruction.
-- **Delegation** &mdash; `delegate` appears only when enabled in the current configuration.
-  This field reports the preference, independent of whether the hook contributed to the last request.
-- **Additions**: `expand`, and for a hook that adds [unchanged documents](#unchanged-documents) its budget, `deferred`, and `oversized`.
-  `deferred` holds the waiting pairs of candidate and source.
-  `oversized` names candidates skipped for at least one source, even if another link fit.
-
-  The last request gives each such hook's `links_to`, `context_for`, and the `extra_bytes` charged to its budget.
-  When individual lists would exceed the [metadata limit](#saved-state), `link_groups` replaces the hook's `links_to` map.
-  Each group's `documents` share its `links_to` list.
-
-The response's `status` and `stage` fields are read as follows:
-
-- **Success**: `status: "ok"` means local inspection succeeded, including when no saved state exists; it does not prove host registration or callback delivery.
-- **No marker**: `status: "not-ascent"` with `stage: "marker"` means the directory has no workspace marker.
-- **Invalid marker or configuration**: An invalid marker type reports `status: "error"` with `stage: "marker"`.
-  Invalid or unreadable contents report `stage: "config"` and include the resolved workspace path.
-- **Invalid instruction file**: A file named by `--instruction-file` that cannot be used reports `stage: "instruction-file"`.
-- **Invalid hooks file**: A file named by `--hooks-file`, or an instruction file it names, that cannot be used reports `stage: "hooks-file"`.
-- **Inspection failures**: Inspection failures return `status: "error"`, the failing stage and exception type, and exit status 1.
-  Ordinary event handling retains its fail-open behavior.
-- **Invalid options**: Invalid diagnostic arguments use the same error response with `stage: "options"`, including argument-parsing failures.
-
-`awaiting_stop` counts saved unhandled snapshots and can include interrupted sessions, so it is not a count of currently running agents.
-`awaiting_subagent_stop` likewise counts saved subagent snapshots, including those of subagents that never reached `SubagentStop`.
-Supply the options actually used by the host: the diagnostic reports the requested settings and does not detect disagreement between two registrations.
-
-## Checks and limitations
+### Checks and limitations
 
 Tests exercise the script with isolated workspaces and event payloads, including count persistence, repeated events, target exclusion, concurrent sessions, and malformed state.
 These establish script behavior, not live host callback delivery or the quality of the model's resulting document edits.
@@ -455,3 +488,76 @@ The hook has these further limitations:
 - **Unlinked dependencies**: Unchanged documents are found only through Markdown links between selected documents.
   A dependency stated in prose, or a link written as HTML, adds nothing.
 - **Native Windows**: Native Windows behavior requires Windows execution checks; the implementation uses platform-specific standard-library locks.
+
+## Diagnostic output
+
+The [manual diagnosis](#inspect-local-observation-state) returns JSON describing the requested settings and local observation state.
+On success, it reports [effective include and exclude patterns](#selected-documents), selected paths, and the state location.
+It includes no document contents, hashes, prompts, transcript data, or instruction text.
+
+### Status and failure stages
+
+Use `status` to check whether inspection succeeded and `stage` to locate problems with the marker, configuration, or observation state.
+
+| `status` | `stage` | Meaning |
+| --- | --- | --- |
+| `ok` | Absent | Local inspection succeeded, even if there is no saved state. |
+| `not-ascent` | `marker` | The directory has no workspace marker. |
+| `error` | `marker` | The marker type is invalid or the marker check failed. |
+| `error` | `config` | The configuration at the reported workspace path is invalid or unreadable. |
+| `error` | `instruction-file` | The file named by `--instruction-file` cannot be used. |
+| `error` | `hooks-file` | The file named by `--hooks-file` or an instruction file it names cannot be used. |
+| `error` | `state-location` | The hook could not determine a usable state path. |
+| `error` | `snapshot` | The hook could not take a complete document snapshot. |
+| `error` | `state` | The hook could not inspect the saved state or prepare the schedules. |
+| `error` | `options` | Diagnostic arguments are invalid or could not be parsed. |
+
+An inspection error includes the exception type in `error` and returns exit status 1.
+Ordinary event handling retains its fail-open behavior.
+A successful inspection does not establish host registration or callback delivery.
+
+### Hook configuration
+
+The `guidance` field lists the [instruction layers](#request-text) in order.
+It joins `default`, `workspace`, and `user` with `+` as applicable, for example `default+user`.
+With a hooks file, `user` means that at least one hook has an instruction.
+The `hooks` object describes each configured hook by name.
+Without a hooks file, its only key is `--interval`.
+
+Each hook reports these settings and schedule fields.
+
+| Field | Meaning |
+| --- | --- |
+| `interval` | Number of changed turns between scheduled boundaries |
+| `since` | Count when the hook last came due at a processed `Stop`, or the starting boundary of a new hook |
+| `next_boundary` | Count at which the hook is next due |
+| `instruction` | Whether the hook has its own instruction |
+| `delegate` | Present only when enabled in the current configuration, regardless of whether this hook contributed to the last request |
+| `expand` | Mode for adding [unchanged documents](#unchanged-documents) |
+| `extra_budget_kib` | Document budget in KiB when the hook adds unchanged documents |
+
+### Pending observations
+
+The shared count and session fields describe saved observations.
+Interrupted sessions can leave unhandled snapshots, so the two waiting counts do not measure how many agents are running.
+
+| Field | Meaning |
+| --- | --- |
+| `changed_turns` | Shared [count of changed turns](#counting-and-requests) |
+| `sessions` | Number of saved sessions |
+| `awaiting_stop` | Unhandled turn snapshots, including interrupted turns |
+| `awaiting_subagent_stop` | Saved [subagent snapshots](#subagent-runs), including runs that never reached `SubagentStop` |
+| `pending_paths` | Pending paths across hooks, or for one hook inside its `hooks` entry |
+
+Hooks that add [unchanged documents](#unchanged-documents) also report `deferred` pairs of candidate and source.
+The `oversized` list names candidates skipped for at least one source, even if another link fit.
+
+### Last dispatched request
+
+The `last_request` field describes the most recent dispatch, including the paths each hook listed.
+A due hook with no paths advances its schedule.
+When no hook lists a document, the last dispatched request stays intact.
+
+For hooks adding unchanged documents, the saved request records `links_to`, `context_for`, and the `extra_bytes` charged to each hook's budget.
+When individual lists would exceed the [metadata limit](#saved-state), `link_groups` replaces the hook's `links_to` map.
+Each group's `documents` share its `links_to` list.

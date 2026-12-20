@@ -27,10 +27,14 @@ check = ["python3", "tools/check_all.py"]
 
 ## Preview and publish
 
-Give each concurrent writer its own worktree and commit the intended changes there.
-Use a complete checkout with every tracked file present and no index entries marked skip-worktree or assume-unchanged.
-Preview and push require a clean index and worktree, including nonignored untracked files in that worktree.
-Use the installed script path and the destination named by the contract for both steps.
+The same requirements apply to both preview and push.
+
+- **Concurrent writers**: Give each concurrent writer its own worktree and commit the intended changes there.
+- **Checkout**: Use a complete checkout with every tracked file present and no index entries marked `skip-worktree` or `assume-unchanged`.
+- **Local changes**: Keep the index and worktree clean, with no untracked files except those Git ignores.
+- **Script and destination**: Use the installed script path and the destination named by the contract.
+
+Use the preview to obtain approval for the exact range you will push.
 
 1. Run `python3 /path/to/ascent/scripts/publish.py preview origin main` to inspect the proposed publication.
    The preview fetches the named remote's single push destination and prints its branch tip and the local head as `BASE -> HEAD`.
